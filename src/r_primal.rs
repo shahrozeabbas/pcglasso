@@ -15,6 +15,9 @@
 use numpy::ndarray::{s, Array1, Array2, Zip};
 
 const MAX_COLUMN_SWEEPS: usize = 100;
+/// Smallest acceptable Schur complement `1 - r^T Q r` (= 1 / W_ii); anything
+/// smaller means R is numerically singular or indefinite.
+const SCHUR_MIN: f64 = 1e-12;
 
 /// Theorem 5: closed-form maximiser of
 ///
@@ -103,6 +106,10 @@ fn update_column(
 
 /// Algorithm 3: primal coordinate descent for the whole `R` sub-problem.
 /// Updates `r_mat` (= Delta) and keeps `w_mat` (= R^{-1}) in sync.
+/// Returns `false` if a column update leaves R numerically non-positive-definite
+/// (Schur complement `1 - r^T Q r` not clearly positive), which Theorem 5 rules
+/// out in exact arithmetic; the caller then discards the step. `r_mat` and
+/// `w_mat` are unusable after a `false` return.
 pub fn r_update_primal(
     r_mat: &mut Array2<f64>,
     w_mat: &mut Array2<f64>,
@@ -111,10 +118,10 @@ pub fn r_update_primal(
     alpha: f64,
     tol: f64,
     max_sweeps: usize,
-) {
+) -> bool {
     let p = r_mat.nrows();
     if p < 2 {
-        return;
+        return true;
     }
     let m = p - 1;
 
@@ -176,7 +183,10 @@ pub fn r_update_primal(
             //   W_{-i,-i} = Q + W_ii * (Q r)(Q r)^T.
             // Row fj of W (minus column i) is written as the same two
             // contiguous segments the Q-build uses.
-            let schur = (1.0 - c0).max(1e-12);
+            let schur = 1.0 - c0;
+            if schur.is_nan() || schur <= SCHUR_MIN {
+                return false; // R would not be PD: let the caller recover
+            }
             let w_ii_new = 1.0 / schur;
             for jr in 0..m {
                 let fj = if jr < i { jr } else { jr + 1 };
@@ -203,4 +213,5 @@ pub fn r_update_primal(
             break;
         }
     }
+    true
 }

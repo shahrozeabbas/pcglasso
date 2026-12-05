@@ -82,8 +82,8 @@ fn scatter(m: &mut Array2<f64>, block: &Array2<f64>, idx: &[usize]) {
 /// exact optimum; an inexact step on an ill-conditioned problem can leave `R`
 /// indefinite, which makes the next D-update unbounded. Such a step is redone
 /// with the primal update (which keeps `R` PD) from the incoming `R`, and the
-/// dual's state is re-seeded from the result. Returns `false` only if the
-/// incoming `R` itself is not PD.
+/// dual's state is re-seeded from the result. Returns `false` if the incoming
+/// `R` itself is not PD or the primal update cannot keep `R` PD.
 #[allow(clippy::too_many_arguments)]
 fn r_step(
     method: Method,
@@ -96,7 +96,7 @@ fn r_step(
     tol: f64,
 ) -> bool {
     match method {
-        Method::Primal => r_update_primal(r, w, c, d, alpha, tol, MAX_R_SWEEPS),
+        Method::Primal => return r_update_primal(r, w, c, d, alpha, tol, MAX_R_SWEEPS),
         Method::Dual => {
             let r_in = r.clone();
             r_update_dual(r, beta, w, c, d, alpha, tol, MAX_R_SWEEPS);
@@ -106,7 +106,9 @@ fn r_step(
                 };
                 r.assign(&r_in);
                 *w = inverse_from_chol(&l, r.nrows());
-                r_update_primal(r, w, c, d, alpha, tol, MAX_R_SWEEPS);
+                if !r_update_primal(r, w, c, d, alpha, tol, MAX_R_SWEEPS) {
+                    return false;
+                }
                 // The dual reads W's rows as its columns: undo the primal's
                 // rank-update drift from exact symmetry.
                 *w = (&*w + &w.t()) * 0.5;
