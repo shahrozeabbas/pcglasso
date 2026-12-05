@@ -200,7 +200,3 @@ Please cite the software (GitHub's *Cite this repository* button uses
   arXiv:2508.12258.
 - Carter, J. S. PCGLASSO: Partial correlation graphical LASSO (R package).
   https://github.com/JackStorrorCarter/PCGLASSO
-
-## License
-
-GPL-3.0-or-later.
