@@ -6,14 +6,14 @@
 
 **Find which variables are *directly* connected, not just correlated.**
 
-Ice cream sales and drownings rise and fall together, but neither causes the
-other: both follow the weather. `pcglasso` separates direct relationships like
-*weather – ice cream* from indirect ones like *ice cream – drownings*. Give it a
-table of measurements and it returns a sparse network: an edge between two
-variables means they are still related after accounting for all the others.
+Ice cream sales and drownings rise and fall together, but only because both
+follow the weather. `pcglasso` tells direct relationships (*weather – ice
+cream*) from indirect ones (*ice cream – drownings*): give it a table of
+measurements and it returns a sparse network whose edges are the relationships
+that remain after accounting for all other variables.
 
-It implements the Partial Correlation Graphical LASSO (PCGLASSO) with a fast
-Rust core and a small, scikit-learn-style Python interface.
+It implements the Partial Correlation Graphical LASSO (PCGLASSO) with a Rust
+core and a scikit-learn-style interface.
 
 ## Install
 
@@ -21,10 +21,9 @@ Rust core and a small, scikit-learn-style Python interface.
 pip install pcglasso
 ```
 
-Requires Python 3.10 or newer. Pre-built wheels are available for Linux, macOS
-and Windows.
+Python 3.10+; wheels for Linux, macOS and Windows.
 
-## A quick example
+## Quick example
 
 ```python
 import numpy as np
@@ -33,8 +32,8 @@ from pcglasso import PCGLasso
 
 rng = np.random.default_rng(0)
 weather   = rng.normal(size=500)
-icecream  = weather + rng.normal(size=500)   # driven by the weather
-drownings = weather + rng.normal(size=500)   # also driven by the weather
+icecream  = weather + rng.normal(size=500)
+drownings = weather + rng.normal(size=500)
 df = pd.DataFrame({"weather": weather, "icecream": icecream, "drownings": drownings})
 
 model = PCGLasso(alpha=0.1).fit(df)
@@ -46,7 +45,7 @@ PCGLasso(alpha=0.1)
   fitted: p=3, edges=2/3 (66.7%), converged=True, n_iter=15, c=1
 ```
 
-List the connections, strongest first:
+List the edges, strongest first:
 
 ```python
 pc = model.partial_correlation_
@@ -61,49 +60,30 @@ weather — icecream: +0.60
 weather — drownings: +0.56
 ```
 
-Ice cream and drownings are clearly correlated in the raw data (their
-correlation is 0.52), but PCGLASSO finds no direct edge between them:
-once the weather is taken into account, there is nothing left to explain. The
-two weather edges remain. (In this simulation the true strength of each is about
-0.58, and the estimates land close to it.)
+Ice cream and drownings correlate at 0.52 in the raw data, yet there is no
+edge between them: the weather explains it.
 
-## Reading the results
+## Results
 
-A fitted model has these attributes. The matrices are NumPy arrays whose rows
-and columns follow the columns of your data (`feature_names_in_` when you pass
-a DataFrame).
-
-| Attribute | What it is |
+| Attribute | Meaning |
 |---|---|
-| `partial_correlation_` | Strength of each **direct** relationship, from −1 to 1, with 1 on the diagonal. Zero means no edge. This is the main result. |
-| `adjacency_` | The network as a True/False matrix: True where there is an edge. |
-| `precision_` | The estimated inverse covariance matrix, in the units of your data. |
-| `covariance_` | The covariance implied by the model (the inverse of `precision_`). |
-| `location_` | The column means that were removed. |
-| `feature_names_in_` | Column names, when the input was a DataFrame. |
-| `converged_`, `n_iter_` | Whether the solver reached its tolerance, and in how many iterations. |
+| `partial_correlation_` | Strength of each direct relationship (−1 to 1); zero means no edge. The main result. |
+| `adjacency_` | The network as a True/False matrix. |
+| `precision_` | Estimated inverse covariance, in the units of your data. |
+| `covariance_` | Covariance implied by the model. |
+| `location_` | Column means that were removed. |
+| `feature_names_in_` | Column names, if you passed a DataFrame. Rows and columns of every matrix follow this order. |
+| `converged_`, `n_iter_` | Solver diagnostics. |
 
-`print(model)` shows the settings you changed and, once fitted, a one-line
-summary: number of variables, number of edges, and convergence.
-
-An edge means two variables are *conditionally* dependent: related even after
-the other measured variables are accounted for. It does not by itself say which
-one causes the other, and a variable you did not measure can still create an
-edge.
+An edge means two variables are related *given* the others. It does not say
+which causes which, and an unmeasured variable can still create one.
 
 ## Choosing `alpha`
 
-`alpha` sets how strict the model is about keeping an edge. Larger values give
-fewer, stronger edges; smaller values keep more. It works on the scale of
-correlations, so useful values usually lie between about 0.01 and 0.5.
-
-There is no single correct value. A good first step is to fit a range and see
-how the network changes. With `warm_start=True` each fit starts from the
-previous one, which makes the sweep fast.
-
-Here is a sweep on simulated data whose true network we know: a chain of 20
-variables, each depending on the previous one, so there are exactly 19 real
-links.
+Larger `alpha` keeps fewer, stronger edges. It is on the correlation scale, so
+useful values are usually 0.01–0.5. Fit a range and watch how the network
+changes; `warm_start=True` starts each fit from the last one, so the sweep is
+fast. On a simulated chain of 20 variables with exactly 19 true links:
 
 ```python
 rng = np.random.default_rng(1)
@@ -128,56 +108,36 @@ alpha=0.05  edges=103  true edges found=19/19
 alpha=0.02  edges=140  true edges found=19/19
 ```
 
-Every value finds all 19 real links, but smaller values also add links that
-are not there: 1 extra at `alpha=0.5`, 121 at `alpha=0.02`. With real data you
-do not know the true network, so pick a value using what you know about the
-problem, by checking which edges stay stable when you refit on resampled data,
-or by how well models predict held-out data. A larger `alpha` risks missing
-weak real links but adds far fewer false ones; for a network you want to read
-and interpret, that is often the better trade.
+Every value finds all 19 real links; smaller values add false ones (1 at 0.5,
+121 at 0.02). With real data, choose using domain knowledge, edge stability
+across resamples, or held-out fit. A larger `alpha` may miss weak links but adds
+far fewer false ones, which is usually the better trade for a network you want
+to interpret.
 
-## Common tasks
+## More ways to fit
 
-### Use your own column names
-
-Pass a pandas DataFrame (or another table with a `.columns` attribute that
-converts to a NumPy array) and the names are kept in `feature_names_in_`, in the
-same order as the rows and columns of every result matrix.
-
-### Start from a covariance matrix
-
-If you already have a covariance or correlation matrix instead of the raw data:
+**From a covariance matrix** instead of raw data:
 
 ```python
 model = PCGLasso(alpha=0.1, covariance="precomputed").fit(S)
 ```
 
-### Fit many groups of columns at once
-
-`map` fits the same model separately on many groups of columns, in parallel,
-and returns one fitted model per group. Groups can overlap and differ in size,
-and can be given by column name or position. A dict of groups gives back a dict
-with the same keys. For example, with a gene-expression table `expression`
-(samples × genes):
+**Many column groups at once.** `map` fits each group separately, in parallel,
+and returns one fitted model per group. Groups can overlap and be given by name
+or position; a dict in gives a dict out.
 
 ```python
-fits = PCGLasso(alpha=0.1).map(expression, {
+fits = PCGLasso(alpha=0.1).map(expression, {     # expression: samples × genes
     "p53":   ["TP53", "MDM2", "CDKN1A", "BAX"],
     "cycle": ["CCND1", "CDK4", "RB1"],
 }, n_jobs=-1)
 
 fits["p53"].partial_correlation_
-fits["p53"].feature_names_in_      # ['TP53', 'MDM2', 'CDKN1A', 'BAX']
 ```
 
-Each group gets exactly the result `fit` would give on those columns. The model
-you call `map` on is left unchanged.
-
-### Run many fits in parallel
-
-For other repeated fits, such as bootstrap resamples or separate datasets, use a
-thread pool. The fit runs outside Python's global interpreter lock, so threads
-genuinely run in parallel. Use a fresh model per task:
+**Many separate fits** (bootstrap resamples, other datasets): use a thread
+pool, with a fresh model per task. Fits run outside Python's global interpreter
+lock, so threads run in parallel.
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
@@ -189,61 +149,46 @@ with ThreadPoolExecutor() as pool:
 
 ## Parameters
 
-| Parameter | Default | What it does |
+| Parameter | Default | |
 |---|---|---|
-| `alpha` | required | How strict the model is about keeping edges (see above). |
-| `method` | `"dual"` | Which solver to use. Both target the same estimate; see *Performance*. |
-| `covariance` | `None` | Set to `"precomputed"` to pass a covariance matrix instead of data. |
+| `alpha` | required | Sparsity penalty (see above). |
+| `method` | `"dual"` | Solver; both target the same estimate (see *Performance*). |
+| `covariance` | `None` | `"precomputed"` to fit a covariance matrix instead of data. |
 | `warm_start` | `False` | Start each `fit` from the previous solution. |
-| `assume_centered` | `False` | Skip removing column means (for data that is already centred). |
-| `max_iter` | `1000` | Iteration limit. A `pcglasso.ConvergenceWarning` is raised if it is reached. |
+| `assume_centered` | `False` | Data is already centred; skip removing means. |
+| `max_iter` | `1000` | Iteration limit; a `pcglasso.ConvergenceWarning` is raised if reached. |
 | `tol` | `1e-4` | Convergence tolerance. |
-| `c` | `None` | Technical diagonal parameter of PCGLASSO. Leave as `None` for the recommended data-dependent default. |
+| `c` | `None` | Technical diagonal parameter; leave as `None`. |
 
 ## Performance
 
-- **Solver choice.** `method="dual"` is usually 2–5× faster for the sparse
-  networks PCGLASSO is typically used for. If your fitted network is dense
-  (roughly more than half of all possible edges, which usually means a very
-  small `alpha`), `method="primal"` is often faster, up to about 4×.
-- **No BLAS needed.** The whole fit is written in Rust and uses no BLAS or
-  LAPACK library, so its speed and results do not depend on how your NumPy was
-  built.
-- **Threads and NumPy.** If the code you run inside a thread pool also does
-  heavy NumPy linear algebra of its own, limit NumPy to one thread (for example
-  with `threadpoolctl`, or `OMP_NUM_THREADS=1`). Some NumPy builds start a
-  thread pool on every call, which slows everything down when many threads do
-  so at once.
-- **Validation.** Results are checked against the reference R implementation
-  by the method's authors. The networks match, apart from a handful of edges in
-  large, very dense fits (very small `alpha`), where the optimisation problem is
-  hardest; `pcglasso` is usually several times faster.
+- `method="dual"` is usually 2–5× faster for sparse networks. For dense ones
+  (over about half of all possible edges, i.e. very small `alpha`),
+  `method="primal"` can be up to 4× faster.
+- The fit is pure Rust with no BLAS/LAPACK, so it behaves the same however
+  NumPy was built. If your own code inside a thread pool does heavy NumPy
+  linear algebra, limit NumPy to one thread (e.g. `OMP_NUM_THREADS=1` or
+  `threadpoolctl`) to avoid oversubscribing the CPU.
+- Results match the reference R implementation, apart from a few edges in
+  large, very dense fits, and are usually several times faster to compute.
 
 ## How it works
 
-PCGLASSO models the data as multivariate Gaussian. In that model, two variables
-are directly connected exactly when their *partial correlation* (their
-correlation after removing the influence of all other variables) is non-zero.
-PCGLASSO estimates the partial correlations while penalising them towards zero,
-so weak links drop out and a sparse network remains.
+In a multivariate Gaussian model, two variables are directly connected exactly
+when their *partial correlation* (their correlation after removing the effect
+of all other variables) is non-zero. PCGLASSO estimates partial correlations
+with a penalty that pushes weak ones to zero, leaving a sparse network.
 
-The better-known graphical LASSO penalises a different quantity, the entries of
-the inverse covariance matrix, which depend on each variable's units: rescaling
-one variable can change the network it finds. PCGLASSO penalises partial
-correlations, which have no units, so the network does not depend on how each
-variable is scaled. This also helps it find "hub" variables that connect to
-many others.
-
-The solvers are the coordinate-descent algorithms of Bogdan et al. (2026),
-implemented in Rust.
+The better-known graphical LASSO penalises the inverse covariance instead,
+whose entries depend on each variable's units, so rescaling a variable can
+change its network. Partial correlations have no units, so PCGLASSO's network
+does not depend on scaling, which also helps it find "hub" variables. The
+solvers are the coordinate-descent algorithms of Bogdan et al. (2026).
 
 ## Citing
 
-If you use `pcglasso`, please cite the software (GitHub's *Cite this
-repository* button uses [`CITATION.cff`](CITATION.cff)) and the method papers
-below.
-
-## References
+Please cite the software (GitHub's *Cite this repository* button uses
+[`CITATION.cff`](CITATION.cff)) and the method papers:
 
 - Carter, J. S., Rossell, D. & Smith, J. Q. (2024). Partial correlation graphical
   LASSO. *Scandinavian Journal of Statistics*, 51(1), 32–63.
