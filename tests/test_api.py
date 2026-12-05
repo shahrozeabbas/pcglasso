@@ -105,14 +105,14 @@ def test_feature_names_from_dataframe():
     cols = [f"f{i}" for i in range(6)]
     df = pd.DataFrame(rng.standard_normal((80, 6)), columns=cols)
     model = PCGLasso(alpha=0.1).fit(df)
-    assert list(model.feature_names_in_) == cols
+    assert list(model.names_) == cols
 
 def test_feature_names_cleared_on_array_refit():
     data = np.random.default_rng(0).standard_normal((80, 4))
     model = PCGLasso(alpha=0.1).fit(Frame(data, list("abcd")))
-    assert list(model.feature_names_in_) == list("abcd")
+    assert list(model.names_) == list("abcd")
     model.fit(data)
-    assert not hasattr(model, "feature_names_in_")
+    assert not hasattr(model, "names_")
 
 
 def test_repr_shows_only_non_defaults():
