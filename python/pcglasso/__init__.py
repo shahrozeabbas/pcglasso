@@ -2,20 +2,15 @@
 
 A scale-invariant sparse precision-matrix estimator, with the iterative core
 implemented in Rust. Two coordinate-descent solvers are available
-(``method="primal"`` and ``method="dual"``).
+(``method="dual"``, the default, and ``method="primal"``).
+
+``PCGLasso(alpha).fit(X)`` fits data; ``covariance="precomputed"`` fits a
+covariance matrix instead; ``.map(X, groups)`` fits many column groups in
+parallel.
 """
 
-from ._functional import PCGLassoResult, pcglasso, pcglasso_map
+from ._base import ConvergenceWarning
 from .estimator import PCGLasso
 
-# sklearn-style long alias.
-PartialCorrelationGraphicalLasso = PCGLasso
-
-__all__ = [
-    "PCGLasso",
-    "PartialCorrelationGraphicalLasso",
-    "pcglasso",
-    "pcglasso_map",
-    "PCGLassoResult",
-]
-__version__ = "0.2.0"
+__all__ = ["PCGLasso", "ConvergenceWarning"]
+__version__ = "0.3.0"

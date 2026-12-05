@@ -15,6 +15,9 @@
 use numpy::ndarray::{s, Array1, Array2, Zip};
 
 const MAX_COLUMN_SWEEPS: usize = 100;
+/// Smallest acceptable Schur complement `1 - r^T Q r` (= 1 / W_ii); anything
+/// smaller means R is numerically singular or indefinite.
+const SCHUR_MIN: f64 = 1e-12;
 
 /// Theorem 5: closed-form maximiser of
 ///
@@ -88,9 +91,8 @@ fn update_column(
                 r[j] = r_new;
                 // Update c0 with the *old* B_j, then update B (Algorithm 2).
                 c0 += 2.0 * delta * b[j] + delta * delta * a;
-                for k in 0..m {
-                    b[k] += delta * q[[k, j]];
-                }
+                // B += delta * Q[:, j]; Q is symmetric, so use the contiguous row.
+                b.scaled_add(delta, &q.row(j));
             }
         }
         let obj_new = column_objective(c0, s, r, lam);
@@ -104,6 +106,10 @@ fn update_column(
 
 /// Algorithm 3: primal coordinate descent for the whole `R` sub-problem.
 /// Updates `r_mat` (= Delta) and keeps `w_mat` (= R^{-1}) in sync.
+/// Returns `false` if a column update leaves R numerically non-positive-definite
+/// (Schur complement `1 - r^T Q r` not clearly positive), which Theorem 5 rules
+/// out in exact arithmetic; the caller then discards the step. `r_mat` and
+/// `w_mat` are unusable after a `false` return.
 pub fn r_update_primal(
     r_mat: &mut Array2<f64>,
     w_mat: &mut Array2<f64>,
@@ -112,10 +118,10 @@ pub fn r_update_primal(
     alpha: f64,
     tol: f64,
     max_sweeps: usize,
-) {
+) -> bool {
     let p = r_mat.nrows();
     if p < 2 {
-        return;
+        return true;
     }
     let m = p - 1;
 
@@ -139,11 +145,11 @@ pub fn r_update_primal(
             // bounds-check-free, vectorisable slice operation.
             for jr in 0..m {
                 let fj = if jr < i { jr } else { jr + 1 };
-                s[jr] = d[fj] * c_mat[[fj, i]] * di;
-                r[jr] = r_mat[[fj, i]];
+                s[jr] = d[fj] * c_mat[[i, fj]] * di;
+                r[jr] = r_mat[[i, fj]];
 
                 // factor = W_{fj,i} / W_ii, hoisted out of the inner loop.
-                let factor = w_mat[[fj, i]] / w_ii;
+                let factor = w_mat[[i, fj]] / w_ii;
                 if i > 0 {
                     Zip::from(q.slice_mut(s![jr, 0..i]))
                         .and(w_mat.slice(s![fj, 0..i]))
@@ -163,7 +169,7 @@ pub fn r_update_primal(
             // Track change and write the new column back into R (symmetric).
             for jr in 0..m {
                 let fj = if jr < i { jr } else { jr + 1 };
-                let diff = (r[jr] - r_mat[[fj, i]]).abs();
+                let diff = (r[jr] - r_mat[[i, fj]]).abs();
                 if diff > max_change {
                     max_change = diff;
                 }
@@ -175,16 +181,29 @@ pub fn r_update_primal(
             //   schur  = 1 - r^T Q r,   W_ii = 1/schur,
             //   W_{-i,i} = -W_ii * (Q r),
             //   W_{-i,-i} = Q + W_ii * (Q r)(Q r)^T.
-            let schur = (1.0 - c0).max(1e-12);
+            // Row fj of W (minus column i) is written as the same two
+            // contiguous segments the Q-build uses.
+            let schur = 1.0 - c0;
+            if schur.is_nan() || schur <= SCHUR_MIN {
+                return false; // R would not be PD: let the caller recover
+            }
             let w_ii_new = 1.0 / schur;
             for jr in 0..m {
                 let fj = if jr < i { jr } else { jr + 1 };
-                let off = -w_ii_new * b_vec[jr];
-                w_mat[[fj, i]] = off;
-                w_mat[[i, fj]] = off;
-                for kr in 0..m {
-                    let fk = if kr < i { kr } else { kr + 1 };
-                    w_mat[[fj, fk]] = q[[jr, kr]] + w_ii_new * b_vec[jr] * b_vec[kr];
+                let scale = w_ii_new * b_vec[jr];
+                w_mat[[fj, i]] = -scale;
+                w_mat[[i, fj]] = -scale;
+                if i > 0 {
+                    Zip::from(w_mat.slice_mut(s![fj, 0..i]))
+                        .and(q.slice(s![jr, 0..i]))
+                        .and(b_vec.slice(s![0..i]))
+                        .for_each(|w, &qv, &bk| *w = qv + scale * bk);
+                }
+                if i < p - 1 {
+                    Zip::from(w_mat.slice_mut(s![fj, i + 1..p]))
+                        .and(q.slice(s![jr, i..m]))
+                        .and(b_vec.slice(s![i..m]))
+                        .for_each(|w, &qv, &bk| *w = qv + scale * bk);
                 }
             }
             w_mat[[i, i]] = w_ii_new;
@@ -193,5 +212,57 @@ pub fn r_update_primal(
         if max_change < tol {
             break;
         }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::array;
+
+    /// Derivative of l(r) = 0.5 ln(1 - a r^2 - 2 b r - cc) - s r - lam |r|.
+    fn dl(a: f64, b: f64, cc: f64, s: f64, lam: f64, r: f64) -> f64 {
+        (-a * r - b) / (1.0 - a * r * r - 2.0 * b * r - cc) - s - lam * r.signum()
+    }
+
+    #[test]
+    fn elem_update_is_stationary_or_soft_thresholded() {
+        // A nonzero optimum satisfies l'(r) = 0 and stays feasible.
+        for &(a, b, cc, s, lam) in &[
+            (1.5, 0.2, 0.1, -0.6, 0.1),
+            (0.8, -0.3, 0.3, 0.9, 0.05),
+            (2.0, 0.0, 0.0, -1.2, 0.2),
+        ] {
+            let r = elem_update(a, b, cc, s, lam);
+            assert!(r != 0.0);
+            assert!(1.0 - a * r * r - 2.0 * b * r - cc > 0.0);
+            assert!(dl(a, b, cc, s, lam, r).abs() < 1e-10);
+        }
+        // Inside the penalty band the optimum is exactly zero.
+        assert_eq!(elem_update(1.0, 0.0, 0.0, 0.05, 0.1), 0.0);
+    }
+
+    #[test]
+    fn primal_keeps_w_the_inverse_of_r() {
+        let c = array![[1.0, 0.6, 0.3], [0.6, 1.0, 0.5], [0.3, 0.5, 1.0]];
+        let d = array![1.0, 1.0, 1.0];
+        let mut r = Array2::<f64>::eye(3);
+        let mut w = Array2::<f64>::eye(3);
+        assert!(r_update_primal(&mut r, &mut w, &c, &d, 0.1, 1e-10, 100));
+        let rw = r.dot(&w);
+        assert!(rw.iter().zip(Array2::<f64>::eye(3).iter()).all(|(x, y)| (x - y).abs() < 1e-8));
+    }
+
+    #[test]
+    fn primal_flags_a_non_pd_column_update() {
+        // A W that is not R^{-1} (here NaN) makes the Schur complement
+        // 1 - r^T Q r meaningless: the update must report failure instead of
+        // continuing with a clamped W.
+        let c = array![[1.0, 0.6, 0.3], [0.6, 1.0, 0.5], [0.3, 0.5, 1.0]];
+        let d = array![1.0, 1.0, 1.0];
+        let mut r = Array2::<f64>::eye(3);
+        let mut w = Array2::<f64>::from_elem((3, 3), f64::NAN);
+        assert!(!r_update_primal(&mut r, &mut w, &c, &d, 0.1, 1e-10, 100));
     }
 }

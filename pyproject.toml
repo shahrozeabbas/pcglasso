@@ -4,12 +4,12 @@ build-backend = "maturin"
 
 [project]
 name = "pcglasso"
-version = "0.2.0"
+version = "0.3.0"
 description = "Partial Correlation Graphical LASSO (PCGLASSO) — fast Rust-backed Python implementation"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }
-authors = [{ name = "pcglasso-dev" }]
+authors = [{ name = "Shahroze Abbas" }]
 keywords = [
     "graphical-lasso",
     "partial-correlation",
@@ -27,7 +27,7 @@ classifiers = [
 dependencies = ["numpy>=1.23"]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest>=7", "pandas"]
 
 [project.urls]
 Homepage = "https://github.com/shahrozeabbas/pcglasso"

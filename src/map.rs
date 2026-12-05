@@ -1,131 +1,110 @@
-//! Parallel map over independent PCGLASSO sub-problems on column subsets of a
-//! data matrix. Each subset: gather -> center -> covariance -> cov2cor ->
-//! arithmetic ``c`` -> ``solver::solve``.
+//! One fit on a column group (all columns for a single `fit`): form the
+//! group's covariance, from data or as a sub-block of a precomputed
+//! covariance, and run the shared solver.
 
-use numpy::ndarray::{Array1, Array2, ArrayView2};
-use crate::solver::{solve, Method, SolveResult};
+use numpy::ndarray::{s, Array1, Array2, ArrayView2};
+use rayon::prelude::*;
 
-/// One subset result before Python assembly.
-pub struct MapOneResult {
-    pub r: Array2<f64>,
-    pub d: Array1<f64>,
-    pub w: Array2<f64>,
-    pub sd: Array1<f64>,
-    pub n_iter: usize,
-    pub converged: bool,
-    pub objective: f64,
-    pub c_diag: f64,
+use crate::common::gather;
+use crate::fit::{fit_covariance, Fit, WarmStart};
+use crate::solver::Method;
+
+/// What the map runs over.
+pub enum Source<'a> {
+    /// Data matrix (samples x features): each group's MLE covariance is
+    /// formed about the column means, or about the origin if
+    /// `assume_centered`.
+    Data {
+        x: ArrayView2<'a, f64>,
+        assume_centered: bool,
+    },
+    /// A precomputed (validated) covariance: each group uses `S[g, g]`.
+    Covariance(ArrayView2<'a, f64>),
 }
 
-fn degenerate_result(p: usize, sd: Array1<f64>) -> MapOneResult {
-    MapOneResult {
-        r: Array2::eye(p),
-        d: Array1::ones(p),
-        w: Array2::eye(p),
-        sd,
-        n_iter: 0,
-        converged: false,
-        objective: f64::NAN,
-        c_diag: 1.0,
-    }
-}
-
-fn resolve_c_diag(n_samples: usize, p: usize, c_opt: Option<f64>) -> f64 {
-    if let Some(c) = c_opt {
-        return c;
-    }
-    let k = if p > n_samples.saturating_sub(1) {
-        p - (n_samples.saturating_sub(1))
-    } else {
-        0
-    };
-    if k == 0 {
-        1.0
-    } else {
-        0.9 * (1.0 - k as f64 / p as f64)
-    }
-}
-
-fn cov2cor(s: &Array2<f64>) -> (Array2<f64>, Array1<f64>) {
-    let p = s.nrows();
-    let mut sd = Array1::<f64>::zeros(p);
-    for i in 0..p {
-        sd[i] = s[[i, i]].sqrt();
-    }
-
-    let mut corr = Array2::<f64>::zeros((p, p));
-    for i in 0..p {
-        for j in 0..p {
-            corr[[i, j]] = 0.5
-                * (s[[i, j]] / (sd[i] * sd[j]) + s[[j, i]] / (sd[j] * sd[i]));
+/// Covariance of the column group `cols` of `source`, plus the column means
+/// removed from data (zeros if `assume_centered`; `None` for a precomputed
+/// covariance). Zero-variance data columns are an error.
+fn group_covariance(
+    source: &Source,
+    cols: &[i64],
+) -> Result<(Array2<f64>, Option<Array1<f64>>), String> {
+    let idx: Vec<usize> = cols.iter().map(|&c| c as usize).collect();
+    match source {
+        Source::Covariance(s) => Ok((gather(s, &idx), None)),
+        Source::Data { x, assume_centered } => {
+            let n = x.nrows();
+            let p = idx.len();
+            // Column means, then the centred columns, both in row order so
+            // each row of X is read contiguously.
+            let mut mean = Array1::<f64>::zeros(p);
+            if !*assume_centered {
+                for row in x.rows() {
+                    for (m, &c) in mean.iter_mut().zip(&idx) {
+                        *m += row[c];
+                    }
+                }
+                mean /= n as f64;
+            }
+            let mut xc = Array2::<f64>::zeros((n, p));
+            for (mut out, row) in xc.rows_mut().into_iter().zip(x.rows()) {
+                for ((o, &c), &m) in out.iter_mut().zip(&idx).zip(&mean) {
+                    *o = row[c] - m;
+                }
+            }
+            let s = gram(&xc) / n as f64;
+            for (j, &gi) in cols.iter().enumerate() {
+                if !(s[[j, j]] > 0.0) {
+                    return Err(format!("column {gi} has zero variance"));
+                }
+            }
+            Ok((s, Some(mean)))
         }
-        corr[[i, i]] = 1.0;
     }
-    (corr, sd)
 }
 
-/// Solve PCGLASSO on a column subset of ``x`` (samples x features).
-pub fn solve_one(
-    x: &ArrayView2<f64>,
-    col_idx: &[i64],
+/// Fit PCGLASSO on the column group `cols` of `source`, cold or from `warm`.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_group(
+    source: &Source,
+    cols: &[i64],
     alpha: f64,
     c_opt: Option<f64>,
     method: Method,
     max_iter: usize,
     tol: f64,
-) -> MapOneResult {
-    let p = col_idx.len();
-    let n = x.nrows();
+    warm: Option<WarmStart>,
+) -> Result<Fit, String> {
+    let (s, location) = group_covariance(source, cols)?;
+    let mut fit = fit_covariance(&s.view(), alpha, c_opt, method, max_iter, tol, warm)?;
+    fit.location = location;
+    Ok(fit)
+}
 
-    if p < 2 {
-        let sd = if p == 1 {
-            let gi = col_idx[0] as usize;
-            let col = x.column(gi);
-            let mean = col.sum() / n as f64;
-            let var = col.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n as f64;
-            Array1::from_elem(1, var.sqrt())
-        } else {
-            Array1::<f64>::zeros(0)
-        };
-        return degenerate_result(p.max(1), sd);
+/// Below this many multiply-adds (`n * p * p`) the Gram matrix is one serial
+/// product; above it, column blocks run in parallel.
+const PAR_MIN_WORK: usize = 1 << 22;
+/// Output columns per parallel block.
+const COL_BLOCK: usize = 32;
+
+/// `Xc^T Xc` without BLAS. Large products are split into blocks of output
+/// columns computed in parallel on the shared Rayon pool (so concurrent fits
+/// from many threads queue on one pool instead of oversubscribing). Each block
+/// is a separate product written to its own columns, so the result does not
+/// depend on the thread count.
+fn gram(xc: &Array2<f64>) -> Array2<f64> {
+    let (n, p) = xc.dim();
+    if n * p * p < PAR_MIN_WORK || p <= COL_BLOCK {
+        return xc.t().dot(xc);
     }
-
-    // Gather + center columns (matches X.mean(axis=0) in Python).
-    let mut xc = Array2::<f64>::zeros((n, p));
-    for (j, &gi) in col_idx.iter().enumerate() {
-        let col = x.column(gi as usize);
-        let mean = col.sum() / n as f64;
-        for i in 0..n {
-            xc[[i, j]] = col[i] - mean;
-        }
+    let starts: Vec<usize> = (0..p).step_by(COL_BLOCK).collect();
+    let blocks: Vec<Array2<f64>> = starts
+        .par_iter()
+        .map(|&j0| xc.t().dot(&xc.slice(s![.., j0..(j0 + COL_BLOCK).min(p)])))
+        .collect();
+    let mut out = Array2::<f64>::zeros((p, p));
+    for (&j0, block) in starts.iter().zip(&blocks) {
+        out.slice_mut(s![.., j0..j0 + block.ncols()]).assign(block);
     }
-
-    // S = Xc^T Xc / n
-    let s = xc.t().dot(&xc) / n as f64;
-    let (corr, sd) = cov2cor(&s);
-
-    if sd.iter().any(|&v| !(v > 0.0)) {
-        return degenerate_result(p, sd);
-    }
-
-    let c_diag = resolve_c_diag(n, p, c_opt);
-    let SolveResult {
-        r,
-        w,
-        d,
-        n_iter,
-        converged,
-        objective,
-    } = solve(corr, alpha, c_diag, method, max_iter, tol, None);
-
-    MapOneResult {
-        r,
-        d,
-        w,
-        sd,
-        n_iter,
-        converged,
-        objective,
-        c_diag,
-    }
+    out
 }

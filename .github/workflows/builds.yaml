@@ -1,21 +1,23 @@
-name: CI
+name: Builds
 
 # Build the extension on every platform and run the test suite, so compile
 # breakage (notably the pyo3/rust-numpy binding surface) and behavioural
-# regressions are caught before a release is ever tagged. Tags do not match
-# the branch filter, so this does not double-run alongside the release
-# workflow.
+# regressions are caught before a release is ever tagged. The release workflow
+# calls this same workflow (workflow_call) as its test gate, so the steps live
+# in one place. Tags do not match the branch filter, so a tag push runs it only
+# once, through the release workflow.
 on:
   push:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,13 +27,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.10"
+          python-version: "3.11"
+
+      - name: Rust unit tests
+        shell: bash
+        run: |
+          # The test executable links libpython (pyo3 without extension-module);
+          # point it at the interpreter that setup-python installed.
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            export RUSTFLAGS="-C link-arg=-Wl,-rpath,${pythonLocation}/lib"
+          fi
+          cargo test --release
 
       - name: Build wheel
         uses: PyO3/maturin-action@v1
