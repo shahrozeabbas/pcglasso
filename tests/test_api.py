@@ -65,7 +65,6 @@ def test_get_set_params_roundtrip():
         "method",
         "max_iter",
         "tol",
-        "init",
         "warm_start",
         "assume_centered",
     }
@@ -106,3 +105,37 @@ def test_feature_names_cleared_on_array_refit():
     assert list(model.feature_names_in_) == list("abcd")
     model.fit(data)
     assert not hasattr(model, "feature_names_in_")
+
+
+def test_repr_shows_only_non_defaults():
+    assert repr(PCGLasso(alpha=0.1)) == "PCGLasso(alpha=0.1)"
+    assert repr(PCGLasso(alpha=0.1, method="primal", tol=1e-6)) == (
+        "PCGLasso(alpha=0.1, method='primal', tol=1e-06)"
+    )
+
+
+def test_repr_wraps_long_parameter_lists():
+    model = PCGLasso(
+        alpha=0.123456789, c=0.5, method="primal", max_iter=50000, tol=1e-7,
+        warm_start=True, assume_centered=True,
+    )
+    lines = repr(model).splitlines()
+    assert len(lines) > 1
+    assert all(len(line) <= 79 for line in lines)
+    assert lines[1].startswith(" " * len("PCGLasso("))
+
+
+def test_str_adds_fit_summary(data_X):
+    model = PCGLasso(alpha=0.1)
+    assert str(model) == repr(model)
+    model.fit(data_X)
+    first, second = str(model).splitlines()
+    assert first == "PCGLasso(alpha=0.1)"
+    assert second.startswith("  fitted: p=10, edges=")
+    assert "converged=True" in second
+
+
+def test_result_repr_is_a_summary(spd_cov):
+    text = repr(pcglasso(spd_cov, alpha=0.1))
+    assert text.startswith("PCGLassoResult(p=12, edges=")
+    assert "\n" not in text and "array" not in text

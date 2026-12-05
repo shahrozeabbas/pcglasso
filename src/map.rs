@@ -3,11 +3,10 @@
 
 use numpy::ndarray::{Array2, ArrayView2};
 
-use crate::fit::{fit_covariance, Fit, Init};
+use crate::fit::{fit_covariance, Fit};
 use crate::solver::Method;
 
 /// Fit PCGLASSO on the columns `cols` of `x` (samples x features).
-#[allow(clippy::too_many_arguments)]
 pub fn fit_subset(
     x: &ArrayView2<f64>,
     cols: &[i64],
@@ -16,7 +15,6 @@ pub fn fit_subset(
     method: Method,
     max_iter: usize,
     tol: f64,
-    inverse_init: bool,
 ) -> Result<Fit, String> {
     let n = x.nrows();
     let p = cols.len();
@@ -39,6 +37,5 @@ pub fn fit_subset(
         }
     }
 
-    let init = if inverse_init { Init::Inverse } else { Init::Identity };
-    fit_covariance(&s.view(), alpha, c_opt, method, max_iter, tol, init)
+    fit_covariance(&s.view(), alpha, c_opt, method, max_iter, tol, None)
 }

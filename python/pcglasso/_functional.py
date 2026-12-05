@@ -13,7 +13,6 @@ from ._base import (
     _C_TOO_LARGE,
     ConvergenceWarning,
     PCGLassoResult,
-    _check_init_name,
     _check_params,
     _pack_index_sets,
     _resolve_n_threads,
@@ -32,7 +31,7 @@ def pcglasso(
     method="dual",
     max_iter=1000,
     tol=1e-4,
-    init="identity",
+    init=None,
 ):
     """Compute the PCGLASSO precision-matrix estimate from a covariance matrix.
 
@@ -53,12 +52,10 @@ def pcglasso(
         :class:`ConvergenceWarning` is issued if it is reached.
     tol : float, default 1e-4
         Outer convergence tolerance.
-    init : {"identity", "inverse"} or tuple, default "identity"
-        Starting point. ``"identity"`` starts from the empty graph;
-        ``"inverse"`` from the partial correlations of the (inverse) sample
-        correlation matrix, as the R package does; a ``state_`` triple from a
-        previous result warm-starts from that solution (shapes must match).
-        ``None`` is the same as ``"identity"``.
+    init : tuple, optional
+        A ``state_`` triple from a previous result, to warm-start from that
+        solution (shapes must match). By default the fit starts from the
+        empty graph.
 
     Returns
     -------
@@ -84,7 +81,6 @@ def pcglasso_map(
     method="dual",
     max_iter=1000,
     tol=1e-4,
-    init="identity",
     n_jobs=-1,
 ):
     """Run PCGLASSO on many column subsets of a data matrix in parallel.
@@ -110,8 +106,6 @@ def pcglasso_map(
         Maximum number of outer iterations per subset.
     tol : float, default 1e-4
         Outer convergence tolerance.
-    init : {"identity", "inverse"}, default "identity"
-        Starting point for every subset (see :func:`pcglasso`).
     n_jobs : int, default -1
         Parallel worker count. ``-1`` uses all available cores,
         ``-2`` all but one, ``1`` serial.
@@ -128,7 +122,6 @@ def pcglasso_map(
         column.
     """
     alpha, c_opt = _check_params(alpha, c, method)
-    _check_init_name(init)
 
     x = np.ascontiguousarray(X, dtype=np.float64)
     if x.ndim != 2:
@@ -156,7 +149,6 @@ def pcglasso_map(
         alpha,
         c_opt,
         method,
-        init,
         int(max_iter),
         float(tol),
         _resolve_n_threads(n_jobs),

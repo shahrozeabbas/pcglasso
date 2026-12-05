@@ -57,7 +57,15 @@ model = PCGLasso(alpha=0.1).fit(X)
 model.partial_correlation_  # strength of direct relationships
 model.adjacency_            # selected network edges
 model.precision_            # estimated inverse covariance matrix
+
+print(model)
+# PCGLasso(alpha=0.1)
+#   fitted: p=20, edges=…/190 (…%), converged=True, n_iter=…, c=1
 ```
+
+`repr(model)` shows only the parameters you changed from their defaults, e.g.
+`PCGLasso(alpha=0.1, method='primal')`; `print(model)` adds a one-line summary
+of the fitted graph.
 
 The most readable output is often `adjacency_`, a boolean matrix showing which
 variables are connected after the model has removed weaker indirect effects.
@@ -156,9 +164,6 @@ Other parameters:
 - `max_iter`: maximum number of outer iterations. A `pcglasso.ConvergenceWarning`
   is issued if it is reached before `tol`.
 - `tol`: convergence tolerance.
-- `init`: starting point, `'identity'` (default, the empty graph) or
-  `'inverse'` (the partial correlations of the inverse sample correlation
-  matrix, as the R package starts).
 - `assume_centered`: whether input data has already been centered.
 
 ## Status

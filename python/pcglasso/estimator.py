@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
+
 import numpy as np
 
-from ._base import _check_init_name, solve_precision
+from ._base import _summary, solve_precision
 
 _PARAM_NAMES = (
     "alpha",
@@ -12,7 +14,6 @@ _PARAM_NAMES = (
     "method",
     "max_iter",
     "tol",
-    "init",
     "warm_start",
     "assume_centered",
 )
@@ -43,11 +44,6 @@ class PCGLasso:
         :class:`ConvergenceWarning` is issued if it is reached.
     tol : float, default 1e-4
         Outer convergence tolerance.
-    init : {"identity", "inverse"}, default "identity"
-        Starting point for a fresh fit. ``"identity"`` starts from the empty
-        graph; ``"inverse"`` from the partial correlations of the (inverse)
-        sample correlation matrix, as the R package does. Ignored when
-        ``warm_start`` resumes from a previous solution.
     warm_start : bool, default False
         When ``True``, reuse the solution of the previous :meth:`fit` as the
         starting point of the next one (if the feature count matches).
@@ -92,7 +88,6 @@ class PCGLasso:
         method="dual",
         max_iter=1000,
         tol=1e-4,
-        init="identity",
         warm_start=False,
         assume_centered=False,
     ):
@@ -101,7 +96,6 @@ class PCGLasso:
         self.method = method
         self.max_iter = max_iter
         self.tol = tol
-        self.init = init
         self.warm_start = warm_start
         self.assume_centered = assume_centered
 
@@ -115,6 +109,29 @@ class PCGLasso:
                 raise ValueError(f"Invalid parameter {key!r} for PCGLasso")
             setattr(self, key, value)
         return self
+
+    # -- display ----------------------------------------------------------
+    def __repr__(self):
+        """Constructor call showing only non-default parameters, wrapped like
+        sklearn's: ``PCGLasso(alpha=0.1, method='primal')``."""
+        defaults = inspect.signature(type(self).__init__).parameters
+        parts = []
+        for name in _PARAM_NAMES:
+            value = getattr(self, name)
+            default = defaults[name].default
+            if default is inspect.Parameter.empty or value != default:
+                parts.append(f"{name}={value!r}")
+        head = f"{type(self).__name__}("
+        one_line = head + ", ".join(parts) + ")"
+        if len(one_line) <= 79:
+            return one_line
+        return head + (",\n" + " " * len(head)).join(parts) + ")"
+
+    def __str__(self):
+        """The constructor call, plus a fit summary once fitted."""
+        if not hasattr(self, "precision_"):
+            return repr(self)
+        return f"{self!r}\n  fitted: {_summary(self)}"
 
     # -- fitting ----------------------------------------------------------
     def _empirical_covariance(self, X):
@@ -141,8 +158,7 @@ class PCGLasso:
         S, location = self._empirical_covariance(X)
         p = S.shape[0]
 
-        _check_init_name(self.init)
-        init = self.init
+        init = None
         if self.warm_start:
             state = getattr(self, "_state", None)
             if state is not None and state[0].shape[0] == p:

@@ -78,11 +78,10 @@ def test_symmetry_check_is_relative(spd_cov):
     pcglasso(s, alpha=0.1)
 
 
-def test_init_bad_string_raises(spd_cov):
+def test_init_string_raises(spd_cov):
+    """init only takes a state_ triple; strings like the removed "inverse" fail."""
     with pytest.raises(ValueError):
-        pcglasso(spd_cov, alpha=0.1, init="bogus")
-    with pytest.raises(ValueError):
-        PCGLasso(alpha=0.1, init="bogus").fit(np.random.default_rng(0).standard_normal((50, 4)))
+        pcglasso(spd_cov, alpha=0.1, init="inverse")
 
 
 def test_init_state_wrong_shape_raises(spd_cov):

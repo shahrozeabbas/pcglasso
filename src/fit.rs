@@ -1,26 +1,20 @@
 //! The full PCGLASSO fit on a covariance matrix, shared by the single-fit and
-//! parallel-map paths: cov2cor, numerical rank and the default `c`, the
-//! starting point, the solve, and the results on the original variable scale.
+//! parallel-map paths: cov2cor, numerical rank and the default `c`, the solve
+//! (cold or warm-started), and the results on the original variable scale.
 
 use numpy::ndarray::{Array1, Array2, ArrayView2};
 
-use crate::common::{cholesky, inverse_from_chol, psd_rank};
+use crate::common::psd_rank;
 use crate::solver::{solve, Method, SolveResult};
+
+/// A correlation-scale `(R, W, d)` warm start from a previous fit.
+pub type WarmStart = (Array2<f64>, Array2<f64>, Array1<f64>);
 
 /// Pivots (on the unit-diagonal correlation scale) below this count as zero
 /// when detecting rank deficiency.
 const PD_TOL: f64 = 1e-8;
 /// Relative tolerance for the symmetry check on a user-supplied `S`.
 const SYM_RTOL: f64 = 1e-8;
-
-pub enum Init {
-    /// Empty graph: `R = W = I`, `d = 1`.
-    Identity,
-    /// The R package's start (`C` in Bogdan et al.): `cov2cor(C^{-1})`.
-    Inverse,
-    /// A correlation-scale `(R, W, d)` warm start from a previous fit.
-    State(Array2<f64>, Array2<f64>, Array1<f64>),
-}
 
 /// A finished fit: results on the original scale plus the warm-start state.
 pub struct Fit {
@@ -70,33 +64,6 @@ fn resolve_c(c_opt: Option<f64>, k: usize, p: usize) -> (f64, bool) {
     }
 }
 
-/// `Theta0 = C^{-1}` (or `(C + I)^{-1}` when `C` is singular, the R package's
-/// `C + (1 - lambda_min) I` with `lambda_min = 0`), split as
-/// `Theta0 = xi R0 xi`; then `W0 = R0^{-1} = xi C' xi` and `d0 = xi`.
-/// Falls back to the identity start if the factorisation fails.
-fn inverse_start(corr: &Array2<f64>, k: usize) -> Option<(Array2<f64>, Array2<f64>, Array1<f64>)> {
-    let p = corr.nrows();
-    let mut base = corr.clone();
-    if k > 0 {
-        for i in 0..p {
-            base[[i, i]] += 1.0;
-        }
-    }
-    let theta = inverse_from_chol(&cholesky(&base)?, p);
-    let xi = theta.diag().mapv(f64::sqrt);
-    let mut r0 = Array2::<f64>::zeros((p, p));
-    let mut w0 = Array2::<f64>::zeros((p, p));
-    for i in 0..p {
-        for j in 0..p {
-            let xx = xi[i] * xi[j];
-            r0[[i, j]] = theta[[i, j]] / xx;
-            w0[[i, j]] = base[[i, j]] * xx;
-        }
-        r0[[i, i]] = 1.0;
-    }
-    Some((r0, w0, xi))
-}
-
 /// Results on the original scale. With `g = d / sd`,
 /// `precision = diag(g) R diag(g)` and, since `W = R^{-1}`,
 /// `covariance = diag(1/g) W diag(1/g)` with no further inversion.
@@ -136,7 +103,8 @@ fn assemble(res: SolveResult, sd: &Array1<f64>, c: f64, c_too_large: bool) -> Fi
     }
 }
 
-/// Fit PCGLASSO to a square, symmetric, finite covariance matrix `s`.
+/// Fit PCGLASSO to a square, symmetric, finite covariance matrix `s`, from the
+/// empty graph or from a `warm` state.
 pub fn fit_covariance(
     s: &ArrayView2<f64>,
     alpha: f64,
@@ -144,7 +112,7 @@ pub fn fit_covariance(
     method: Method,
     max_iter: usize,
     tol: f64,
-    init: Init,
+    warm: Option<WarmStart>,
 ) -> Result<Fit, String> {
     let p = s.nrows();
 
@@ -168,12 +136,6 @@ pub fn fit_covariance(
 
     let rank = psd_rank(&corr, PD_TOL).ok_or("S is not positive semidefinite")?;
     let (c, c_too_large) = resolve_c(c_opt, p - rank, p);
-
-    let warm = match init {
-        Init::Identity => None,
-        Init::Inverse => inverse_start(&corr, p - rank),
-        Init::State(r, w, d) => Some((r, w, d)),
-    };
 
     let res = solve(corr, alpha, c, method, max_iter, tol, warm);
     Ok(assemble(res, &sd, c, c_too_large))

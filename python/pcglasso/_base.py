@@ -17,9 +17,6 @@ import numpy as np
 
 from . import _core
 
-_INITS = ("identity", "inverse")
-
-
 class ConvergenceWarning(UserWarning):
     """The solver stopped at ``max_iter`` before reaching ``tol``."""
 
@@ -46,6 +43,21 @@ class PCGLassoResult:
     c_: float
     state_: tuple
 
+    def __repr__(self):
+        return f"PCGLassoResult({_summary(self)})"
+
+
+def _summary(fit):
+    """One-line summary of a fitted model or result: size, graph, solver."""
+    p = fit.precision_.shape[0]
+    edges = int(np.count_nonzero(fit.adjacency_)) // 2
+    possible = p * (p - 1) // 2
+    density = f" ({edges / possible:.1%})" if possible else ""
+    return (
+        f"p={p}, edges={edges}/{possible}{density}, "
+        f"converged={fit.converged_}, n_iter={fit.n_iter_}, c={fit.c_:.4g}"
+    )
+
 
 def _check_params(alpha, c, method):
     """Validate the shared solver parameters; return ``(alpha, c_opt)``."""
@@ -62,11 +74,6 @@ def _check_params(alpha, c, method):
     if c <= 0.0:
         raise ValueError("c must be positive")
     return alpha, c
-
-
-def _check_init_name(init):
-    if not (isinstance(init, str) and init in _INITS):
-        raise ValueError("init must be 'identity' or 'inverse'")
 
 
 _C_TOO_LARGE = (
@@ -117,13 +124,12 @@ def solve_precision(
     method="dual",
     max_iter=1000,
     tol=1e-4,
-    init="identity",
+    init=None,
 ):
     """Run PCGLASSO on a covariance matrix ``S``; return a :class:`PCGLassoResult`.
 
-    ``init`` is ``"identity"`` (``R = I``), ``"inverse"`` (the R package's
-    ``cov2cor(C^{-1})`` start), ``None`` (same as ``"identity"``) or a
-    ``state_`` triple from a previous result.
+    ``init`` is ``None`` (start from the empty graph) or a ``state_`` triple
+    from a previous result (warm start).
     """
     alpha, c_opt = _check_params(alpha, c, method)
 
@@ -133,27 +139,21 @@ def solve_precision(
     p = S.shape[0]
 
     warm = (None, None, None)
-    if init is None:
-        init = "identity"
-    elif not isinstance(init, str):
+    if init is not None:
         try:
+            if isinstance(init, str):
+                raise TypeError
             warm = tuple(np.ascontiguousarray(a, dtype=np.float64) for a in init)
             R0, W0, d0 = warm
         except (TypeError, ValueError):
-            raise ValueError(
-                "init must be 'identity', 'inverse', or a state_ triple"
-            ) from None
+            raise ValueError("init must be None or a state_ triple") from None
         if R0.shape != (p, p) or W0.shape != (p, p) or d0.shape != (p,):
             raise ValueError(
                 f"init state shapes {R0.shape}, {W0.shape}, {d0.shape} do not "
                 f"match a problem with p={p}"
             )
-        init = "identity"
-    _check_init_name(init)
 
-    raw = _core.pcglasso_fit(
-        S, alpha, c_opt, method, init, int(max_iter), float(tol), *warm
-    )
+    raw = _core.pcglasso_fit(S, alpha, c_opt, method, int(max_iter), float(tol), *warm)
     res, c_too_large = _to_result(raw)
 
     # stacklevel 3: user -> pcglasso()/fit() -> solve_precision

@@ -22,7 +22,7 @@ mod r_dual;
 mod r_primal;
 mod solver;
 
-use fit::{fit_covariance, validate_covariance, Fit, Init};
+use fit::{fit_covariance, validate_covariance, Fit};
 use map::fit_subset;
 use solver::Method;
 
@@ -32,17 +32,6 @@ fn parse_method(method: &str) -> PyResult<Method> {
         "dual" => Ok(Method::Dual),
         other => Err(PyValueError::new_err(format!(
             "method must be 'primal' or 'dual', got {other:?}"
-        ))),
-    }
-}
-
-/// `true` for the ``"inverse"`` start, `false` for ``"identity"``.
-fn parse_init(init: &str) -> PyResult<bool> {
-    match init {
-        "identity" => Ok(false),
-        "inverse" => Ok(true),
-        other => Err(PyValueError::new_err(format!(
-            "init must be 'identity' or 'inverse', got {other:?}"
         ))),
     }
 }
@@ -72,10 +61,10 @@ fn fit_to_dict(py: Python<'_>, f: Fit) -> PyResult<Bound<'_, PyDict>> {
 /// Fit PCGLASSO to a square covariance matrix ``s``.
 ///
 /// ``c_opt=None`` selects the default diagonal parameter; ``warm_*`` is an
-/// optional correlation-scale ``(R, W, d)`` state (all-or-nothing) that
-/// overrides ``init``. Raises ``ValueError`` for an invalid ``s``.
+/// optional correlation-scale ``(R, W, d)`` warm start (all-or-nothing);
+/// otherwise the fit starts from the empty graph. Raises ``ValueError`` for an invalid ``s``.
 #[pyfunction]
-#[pyo3(signature = (s, alpha, c_opt, method, init, max_iter, tol, warm_r=None, warm_w=None, warm_d=None))]
+#[pyo3(signature = (s, alpha, c_opt, method, max_iter, tol, warm_r=None, warm_w=None, warm_d=None))]
 #[allow(clippy::too_many_arguments)]
 fn pcglasso_fit<'py>(
     py: Python<'py>,
@@ -83,7 +72,6 @@ fn pcglasso_fit<'py>(
     alpha: f64,
     c_opt: Option<f64>,
     method: &str,
-    init: &str,
     max_iter: usize,
     tol: f64,
     warm_r: Option<PyReadonlyArray2<'py, f64>>,
@@ -91,21 +79,20 @@ fn pcglasso_fit<'py>(
     warm_d: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let m = parse_method(method)?;
-    let start = match (warm_r, warm_w, warm_d) {
-        (Some(r), Some(w), Some(d)) => Init::State(
+    let warm = match (warm_r, warm_w, warm_d) {
+        (Some(r), Some(w), Some(d)) => Some((
             r.as_array().to_owned(),
             w.as_array().to_owned(),
             d.as_array().to_owned(),
-        ),
-        _ if parse_init(init)? => Init::Inverse,
-        _ => Init::Identity,
+        )),
+        _ => None,
     };
     let s_view = s.as_array();
 
     let fit = py
         .allow_threads(|| {
             validate_covariance(&s_view)?;
-            fit_covariance(&s_view, alpha, c_opt, m, max_iter, tol, start)
+            fit_covariance(&s_view, alpha, c_opt, m, max_iter, tol, warm)
         })
         .map_err(PyValueError::new_err)?;
     fit_to_dict(py, fit)
@@ -116,7 +103,7 @@ fn pcglasso_fit<'py>(
 /// form; ``n_threads=0`` uses the Rayon default. Returns one dict per subset,
 /// or raises ``ValueError`` naming the first subset that cannot be fitted.
 #[pyfunction]
-#[pyo3(signature = (x, indptr, indices, alpha, c_opt, method, init, max_iter, tol, n_threads=0))]
+#[pyo3(signature = (x, indptr, indices, alpha, c_opt, method, max_iter, tol, n_threads=0))]
 #[allow(clippy::too_many_arguments)]
 fn pcglasso_fit_map<'py>(
     py: Python<'py>,
@@ -126,13 +113,11 @@ fn pcglasso_fit_map<'py>(
     alpha: f64,
     c_opt: Option<f64>,
     method: &str,
-    init: &str,
     max_iter: usize,
     tol: f64,
     n_threads: usize,
 ) -> PyResult<Bound<'py, PyList>> {
     let m = parse_method(method)?;
-    let inverse_init = parse_init(init)?;
     let x_view = x.as_array();
     let indptr_slice = indptr.as_slice()?;
     let indices_slice = indices.as_slice()?;
@@ -152,7 +137,7 @@ fn pcglasso_fit_map<'py>(
                         let lo = indptr_slice[t] as usize;
                         let hi = indptr_slice[t + 1] as usize;
                         let cols = &indices_slice[lo..hi];
-                        fit_subset(&x_view, cols, alpha, c_opt, m, max_iter, tol, inverse_init)
+                        fit_subset(&x_view, cols, alpha, c_opt, m, max_iter, tol)
                             .map_err(|e| format!("index_sets[{t}]: {e}"))
                     })
                     .collect::<Result<Vec<_>, String>>()
