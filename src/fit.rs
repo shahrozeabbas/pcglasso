@@ -31,6 +31,9 @@ pub struct Fit {
     pub c: f64,
     /// A user `c` at or above the existence bound `1 - k/p` (k > 0).
     pub c_too_large: bool,
+    /// Column means removed from data (zeros if `assume_centered`); `None`
+    /// for a precomputed covariance.
+    pub location: Option<Array1<f64>>,
 }
 
 /// Finiteness and (relative) symmetry of a user-supplied square `S`.
@@ -100,6 +103,7 @@ fn assemble(res: SolveResult, sd: &Array1<f64>, c: f64, c_too_large: bool) -> Fi
         objective: res.objective,
         c,
         c_too_large,
+        location: None,
     }
 }
 

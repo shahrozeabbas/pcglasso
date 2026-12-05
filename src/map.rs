@@ -1,11 +1,12 @@
-//! One sub-problem of the parallel map: form the covariance of a column group
-//! (from data, or as a sub-block of a precomputed covariance) and run the
-//! shared fit.
+//! One fit on a column group (all columns for a single `fit`): form the
+//! group's covariance, from data or as a sub-block of a precomputed
+//! covariance, and run the shared solver.
 
 use numpy::ndarray::{s, Array1, Array2, ArrayView2};
 use rayon::prelude::*;
 
-use crate::fit::{fit_covariance, Fit};
+use crate::common::gather;
+use crate::fit::{fit_covariance, Fit, WarmStart};
 use crate::solver::Method;
 
 /// What the map runs over.
@@ -21,17 +22,19 @@ pub enum Source<'a> {
     Covariance(ArrayView2<'a, f64>),
 }
 
-/// Covariance of the column group `cols` of `source` (zero-variance columns of
-/// data are an error).
-pub fn group_covariance(source: &Source, cols: &[i64]) -> Result<Array2<f64>, String> {
-    let p = cols.len();
+/// Covariance of the column group `cols` of `source`, plus the column means
+/// removed from data (zeros if `assume_centered`; `None` for a precomputed
+/// covariance). Zero-variance data columns are an error.
+fn group_covariance(
+    source: &Source,
+    cols: &[i64],
+) -> Result<(Array2<f64>, Option<Array1<f64>>), String> {
+    let idx: Vec<usize> = cols.iter().map(|&c| c as usize).collect();
     match source {
-        Source::Covariance(s) => Ok(Array2::from_shape_fn((p, p), |(a, b)| {
-            s[[cols[a] as usize, cols[b] as usize]]
-        })),
+        Source::Covariance(s) => Ok((gather(s, &idx), None)),
         Source::Data { x, assume_centered } => {
             let n = x.nrows();
-            let idx: Vec<usize> = cols.iter().map(|&c| c as usize).collect();
+            let p = idx.len();
             // Column means, then the centred columns, both in row order so
             // each row of X is read contiguously.
             let mut mean = Array1::<f64>::zeros(p);
@@ -55,12 +58,13 @@ pub fn group_covariance(source: &Source, cols: &[i64]) -> Result<Array2<f64>, St
                     return Err(format!("column {gi} has zero variance"));
                 }
             }
-            Ok(s)
+            Ok((s, Some(mean)))
         }
     }
 }
 
-/// Fit PCGLASSO on the column group `cols` of `source`.
+/// Fit PCGLASSO on the column group `cols` of `source`, cold or from `warm`.
+#[allow(clippy::too_many_arguments)]
 pub fn fit_group(
     source: &Source,
     cols: &[i64],
@@ -69,9 +73,12 @@ pub fn fit_group(
     method: Method,
     max_iter: usize,
     tol: f64,
+    warm: Option<WarmStart>,
 ) -> Result<Fit, String> {
-    let s = group_covariance(source, cols)?;
-    fit_covariance(&s.view(), alpha, c_opt, method, max_iter, tol, None)
+    let (s, location) = group_covariance(source, cols)?;
+    let mut fit = fit_covariance(&s.view(), alpha, c_opt, method, max_iter, tol, warm)?;
+    fit.location = location;
+    Ok(fit)
 }
 
 /// Below this many multiply-adds (`n * p * p`) the Gram matrix is one serial

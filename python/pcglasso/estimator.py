@@ -31,13 +31,6 @@ _PARAM_NAMES = (
 )
 
 
-def _not_converged(max_iter, tol, prefix=""):
-    return (
-        f"{prefix}PCGLASSO did not converge within max_iter={max_iter} "
-        f"iterations (tol={tol}); increase max_iter or tol."
-    )
-
-
 class PCGLasso:
     """Partial Correlation Graphical LASSO.
 
@@ -167,12 +160,23 @@ class PCGLasso:
         return f"{self!r}\n  fitted: {summary(self)}"
 
     # -- input handling ---------------------------------------------------
-    def _checked(self):
-        """Validated ``(alpha, c_opt, precomputed)``."""
+    def _solver_args(self):
+        """Validated solver arguments shared by ``fit`` and ``map``, in the
+        order both Rust entry points take them, plus ``precomputed``."""
         alpha, c_opt = check_params(self.alpha, self.c, self.method)
         if self.covariance not in (None, "precomputed"):
             raise ValueError("covariance must be None or 'precomputed'")
-        return alpha, c_opt, self.covariance == "precomputed"
+        precomputed = self.covariance == "precomputed"
+        args = (
+            alpha,
+            c_opt,
+            self.method,
+            int(self.max_iter),
+            float(self.tol),
+            precomputed,
+            bool(self.assume_centered),
+        )
+        return args, precomputed
 
     @staticmethod
     def _as_input(X, precomputed):
@@ -194,31 +198,44 @@ class PCGLasso:
                 raise ValueError("X must contain only finite values")
         return arr, (None if names is None else np.asarray(names, dtype=object))
 
-    def _location(self, data):
-        return np.zeros(data.shape[1]) if self.assume_centered else data.mean(axis=0)
-
-    def _store(self, raw, names, location):
-        """Set the fitted attributes from a Rust fit dict; return its
-        ``c_too_large`` flag."""
+    def _store(self, raw, names):
+        """Set the fitted attributes from a Rust fit dict (which has
+        ``location_`` only for data input); return its ``c_too_large`` flag."""
         c_too_large = raw.pop("c_too_large")
         self._state = raw.pop("state_")
+        if "location_" not in raw and hasattr(self, "location_"):
+            del self.location_  # stale from an earlier data fit
         for name, value in raw.items():
             setattr(self, name, value)
         self.n_features_in_ = self.precision_.shape[0]
-        for name, value in (("location_", location), ("feature_names_in_", names)):
-            if value is not None:
-                setattr(self, name, value)
-            elif hasattr(self, name):
-                delattr(self, name)  # stale from an earlier fit
+        if names is not None:
+            self.feature_names_in_ = names
+        elif hasattr(self, "feature_names_in_"):
+            del self.feature_names_in_  # stale from an earlier fit
         return c_too_large
+
+    def _warn(self, n_too_large, n_unconverged, n_groups=None):
+        """Issue the fit warnings; ``n_groups`` (from ``map``) turns them
+        into counts over groups."""
+        counts = n_groups is not None
+        if n_too_large:
+            prefix = f"{n_too_large} group(s): " if counts else ""
+            warnings.warn(prefix + C_TOO_LARGE, stacklevel=3)
+        if n_unconverged:
+            prefix = f"{n_unconverged} of {n_groups} groups: " if counts else ""
+            warnings.warn(
+                f"{prefix}PCGLASSO did not converge within max_iter={self.max_iter} "
+                f"iterations (tol={self.tol}); increase max_iter or tol.",
+                ConvergenceWarning,
+                stacklevel=3,
+            )
 
     # -- fitting ----------------------------------------------------------
     def fit(self, X, y=None):
         """Fit the model to ``X``: data of shape (n_samples, n_features), or a
         covariance matrix if ``covariance="precomputed"``."""
-        alpha, c_opt, precomputed = self._checked()
+        args, precomputed = self._solver_args()
         arr, names = self._as_input(X, precomputed)
-        location = None if precomputed else self._location(arr)
 
         warm = (None, None, None)
         state = getattr(self, "_state", None)
@@ -228,23 +245,9 @@ class PCGLasso:
         # The covariance of data is formed in Rust, not with NumPy's BLAS: the
         # whole fit then runs without the GIL or any BLAS thread pool, so fits
         # in a user's thread pool scale (an OpenMP BLAS oversubscribes badly).
-        raw = _core.pcglasso_fit(
-            arr,
-            alpha,
-            c_opt,
-            self.method,
-            int(self.max_iter),
-            float(self.tol),
-            precomputed,
-            bool(self.assume_centered),
-            *warm,
-        )
-        if self._store(raw, names, location):
-            warnings.warn(C_TOO_LARGE, stacklevel=2)
-        if not self.converged_:
-            warnings.warn(
-                _not_converged(self.max_iter, self.tol), ConvergenceWarning, stacklevel=2
-            )
+        raw = _core.pcglasso_fit(arr, *args, *warm)
+        c_too_large = self._store(raw, names)
+        self._warn(c_too_large, not self.converged_)
         return self
 
     def map(self, X, groups, n_jobs=-1):
@@ -276,7 +279,7 @@ class PCGLasso:
             ``feature_names_in_`` set to the group's column names when known.
             ``warm_start`` does not apply.
         """
-        alpha, c_opt, precomputed = self._checked()
+        args, precomputed = self._solver_args()
         arr, names = self._as_input(X, precomputed)
 
         keys = list(groups) if isinstance(groups, Mapping) else None
@@ -296,23 +299,12 @@ class PCGLasso:
         indptr, indices = pack_groups(index_sets)
         try:
             raw = _core.pcglasso_fit_map(
-                arr,
-                indptr,
-                indices,
-                alpha,
-                c_opt,
-                self.method,
-                int(self.max_iter),
-                float(self.tol),
-                precomputed,
-                bool(self.assume_centered),
-                resolve_n_threads(n_jobs),
+                arr, indptr, indices, *args, resolve_n_threads(n_jobs)
             )
         except ValueError as exc:
             if len(exc.args) == 2 and isinstance(exc.args[0], int):
                 position, message = exc.args
-                label = labels[position]
-                raise ValueError(f"group {label!r}: {message}") from None
+                raise ValueError(f"group {labels[position]!r}: {message}") from None
             raise
 
         params = self.get_params()
@@ -320,20 +312,9 @@ class PCGLasso:
         n_too_large = 0
         for cols, item in zip(index_sets, raw):
             model = type(self)(**params)
-            location = None if precomputed else self._location(arr[:, cols])
             group_names = None if names is None else names[cols]
-            n_too_large += model._store(item, group_names, location)
+            n_too_large += model._store(item, group_names)
             fits.append(model)
 
-        n_unconverged = sum(not m.converged_ for m in fits)
-        if n_too_large:
-            warnings.warn(f"{n_too_large} group(s): {C_TOO_LARGE}", stacklevel=2)
-        if n_unconverged:
-            warnings.warn(
-                _not_converged(
-                    self.max_iter, self.tol, f"{n_unconverged} of {len(fits)} groups: "
-                ),
-                ConvergenceWarning,
-                stacklevel=2,
-            )
+        self._warn(n_too_large, sum(not m.converged_ for m in fits), len(fits))
         return dict(zip(keys, fits)) if keys is not None else fits

@@ -49,9 +49,10 @@ def test_nonpositive_c_raises(spd_cov):
         fit_cov(spd_cov, alpha=0.1, c=0.0)
 
 
-def test_non_positive_definite_diagonal_raises():
-    s = np.array([[1.0, 0.0], [0.0, 0.0]])
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize("diag", [0.0, -1.0])
+def test_non_positive_diagonal_raises(diag):
+    s = np.array([[1.0, 0.0], [0.0, diag]])
+    with pytest.raises(ValueError, match="strictly positive diagonal"):
         fit_cov(s, alpha=0.1)
 
 
@@ -65,12 +66,6 @@ def test_estimator_requires_two_samples():
     model = PCGLasso(alpha=0.1)
     with pytest.raises(ValueError):
         model.fit(np.ones((1, 5)))
-
-
-def test_negative_diagonal_raises():
-    s = np.array([[1.0, 0.0], [0.0, -1.0]])
-    with pytest.raises(ValueError):
-        fit_cov(s, alpha=0.1)
 
 
 def test_symmetry_check_is_relative(spd_cov):
@@ -96,3 +91,16 @@ def test_zero_variance_column_raises(data_X):
     X[:, 3] = 7.0
     with pytest.raises(ValueError, match="column 3 has zero variance"):
         PCGLasso(alpha=0.1).fit(X)
+
+
+def test_estimator_non_finite_raises():
+    X = np.random.default_rng(0).standard_normal((30, 4))
+    X[3, 2] = np.inf
+    with pytest.raises(ValueError, match="X must contain only finite"):
+        PCGLasso(alpha=0.1).fit(X)
+
+
+def test_indefinite_raises():
+    s = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 2.0], [0.0, 2.0, 1.0]])
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        fit_cov(s, alpha=0.1)

@@ -22,8 +22,8 @@ mod r_dual;
 mod r_primal;
 mod solver;
 
-use fit::{fit_covariance, validate_covariance, Fit};
-use map::{fit_group, group_covariance, Source};
+use fit::{validate_covariance, Fit};
+use map::{fit_group, Source};
 use solver::Method;
 
 fn parse_method(method: &str) -> PyResult<Method> {
@@ -55,6 +55,9 @@ fn fit_to_dict(py: Python<'_>, f: Fit) -> PyResult<Bound<'_, PyDict>> {
         ),
     )?;
     out.set_item("c_too_large", f.c_too_large)?;
+    if let Some(location) = f.location {
+        out.set_item("location_", location.into_pyarray_bound(py))?;
+    }
     Ok(out)
 }
 
@@ -96,17 +99,17 @@ fn pcglasso_fit<'py>(
 
     let fit = py
         .allow_threads(|| {
-            if precomputed {
+            let source = if precomputed {
                 validate_covariance(&x_view)?;
-                return fit_covariance(&x_view, alpha, c_opt, m, max_iter, tol, warm);
-            }
-            let all: Vec<i64> = (0..x_view.ncols() as i64).collect();
-            let source = Source::Data {
-                x: x_view,
-                assume_centered,
+                Source::Covariance(x_view)
+            } else {
+                Source::Data {
+                    x: x_view,
+                    assume_centered,
+                }
             };
-            let s = group_covariance(&source, &all)?;
-            fit_covariance(&s.view(), alpha, c_opt, m, max_iter, tol, warm)
+            let all: Vec<i64> = (0..x_view.ncols() as i64).collect();
+            fit_group(&source, &all, alpha, c_opt, m, max_iter, tol, warm)
         })
         .map_err(PyValueError::new_err)?;
     fit_to_dict(py, fit)
@@ -165,7 +168,7 @@ fn pcglasso_fit_map<'py>(
                         let lo = indptr_slice[t] as usize;
                         let hi = indptr_slice[t + 1] as usize;
                         let cols = &indices_slice[lo..hi];
-                        fit_group(&source, cols, alpha, c_opt, m, max_iter, tol)
+                        fit_group(&source, cols, alpha, c_opt, m, max_iter, tol, None)
                             .map_err(|e| (t, e))
                     })
                     .collect::<Result<Vec<_>, (usize, String)>>()

@@ -1,7 +1,7 @@
 //! Shared helpers: soft-thresholding, Cholesky log-determinant and inverse,
 //! and the full PCGLASSO objective.
 
-use numpy::ndarray::{Array1, Array2};
+use numpy::ndarray::{Array1, Array2, ArrayView2};
 
 /// Soft-threshold operator `S(x, lam) = sign(x) * max(|x| - lam, 0)`.
 #[inline]
@@ -133,15 +133,39 @@ pub fn full_objective(
 ) -> f64 {
     let p = r.nrows();
     let mut tr = 0.0;
-    let mut pen = 0.0;
     for i in 0..p {
         for j in 0..p {
             tr += c_mat[[i, j]] * d[i] * d[j] * r[[i, j]];
-            if i != j {
-                pen += r[[i, j]].abs();
-            }
         }
     }
     let diag_term = -2.0 * c_diag * d.iter().map(|&x| x.ln()).sum::<f64>();
-    -logdet_r + diag_term + tr + alpha * pen
+    -logdet_r + diag_term + tr + alpha * offdiag_l1(r)
+}
+
+/// Sum of `|f(i, j)|` over the off-diagonal entries of a `p x p` matrix.
+fn offdiag_abs_sum(p: usize, f: impl Fn(usize, usize) -> f64) -> f64 {
+    let mut s = 0.0;
+    for i in 0..p {
+        for j in 0..p {
+            if i != j {
+                s += f(i, j).abs();
+            }
+        }
+    }
+    s
+}
+
+/// Off-diagonal L1 norm `sum_{i != j} |m_ij|`.
+pub fn offdiag_l1(m: &Array2<f64>) -> f64 {
+    offdiag_abs_sum(m.nrows(), |i, j| m[[i, j]])
+}
+
+/// Off-diagonal L1 distance `sum_{i != j} |a_ij - b_ij|`.
+pub fn offdiag_l1_change(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
+    offdiag_abs_sum(a.nrows(), |i, j| a[[i, j]] - b[[i, j]])
+}
+
+/// The square sub-matrix `m[idx, idx]`.
+pub fn gather(m: &ArrayView2<f64>, idx: &[usize]) -> Array2<f64> {
+    Array2::from_shape_fn((idx.len(), idx.len()), |(a, b)| m[[idx[a], idx[b]]])
 }

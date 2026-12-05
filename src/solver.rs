@@ -12,7 +12,10 @@
 
 use numpy::ndarray::{Array1, Array2};
 
-use crate::common::{cholesky, full_objective, inverse_from_chol, logdet_from_chol};
+use crate::common::{
+    cholesky, full_objective, gather, inverse_from_chol, logdet_from_chol, offdiag_l1,
+    offdiag_l1_change,
+};
 use crate::d_update::d_update;
 use crate::r_dual::{initial_beta, r_update_dual};
 use crate::r_primal::r_update_primal;
@@ -37,32 +40,6 @@ const MAX_R_SWEEPS: usize = 100;
 
 fn all_finite(m: &Array2<f64>) -> bool {
     m.iter().all(|x| x.is_finite())
-}
-
-fn offdiag_l1(m: &Array2<f64>) -> f64 {
-    let p = m.nrows();
-    let mut s = 0.0;
-    for i in 0..p {
-        for j in 0..p {
-            if i != j {
-                s += m[[i, j]].abs();
-            }
-        }
-    }
-    s
-}
-
-fn offdiag_l1_change(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
-    let p = a.nrows();
-    let mut s = 0.0;
-    for i in 0..p {
-        for j in 0..p {
-            if i != j {
-                s += (a[[i, j]] - b[[i, j]]).abs();
-            }
-        }
-    }
-    s
 }
 
 /// Connected components of `{|S'_ij| > alpha}` with `S' = D C D`; indices
@@ -92,10 +69,6 @@ fn components(c_mat: &Array2<f64>, d: &Array1<f64>, alpha: f64) -> Vec<Vec<usize
         comps.push(comp);
     }
     comps
-}
-
-fn gather(m: &Array2<f64>, idx: &[usize]) -> Array2<f64> {
-    Array2::from_shape_fn((idx.len(), idx.len()), |(a, b)| m[[idx[a], idx[b]]])
 }
 
 fn scatter(m: &mut Array2<f64>, block: &Array2<f64>, idx: &[usize]) {
@@ -190,8 +163,8 @@ fn r_step_blocks(
             w_mat[[comp[0], comp[0]]] = 1.0;
             continue;
         }
-        let mut r_b = gather(r_mat, comp);
-        let c_b = gather(c_mat, comp);
+        let mut r_b = gather(&r_mat.view(), comp);
+        let c_b = gather(&c_mat.view(), comp);
         let d_b: Array1<f64> = comp.iter().map(|&i| d[i]).collect();
         let (mut w_b, mut beta_b) = if stale {
             let Some(l) = cholesky(&r_b) else {
@@ -201,8 +174,8 @@ fn r_step_blocks(
             let beta_b = if dual { initial_beta(&r_b) } else { Array2::zeros((0, 0)) };
             (w_b, beta_b)
         } else {
-            let beta_b = if dual { gather(beta, comp) } else { Array2::zeros((0, 0)) };
-            (gather(w_mat, comp), beta_b)
+            let beta_b = if dual { gather(&beta.view(), comp) } else { Array2::zeros((0, 0)) };
+            (gather(&w_mat.view(), comp), beta_b)
         };
 
         if !r_step(method, &mut r_b, &mut w_b, &mut beta_b, &c_b, &d_b, alpha, tol) {

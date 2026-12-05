@@ -49,6 +49,19 @@ def make_rank_deficient_cov(p: int, n: int, seed: int) -> np.ndarray:
     return np.ascontiguousarray((s + s.T) * 0.5)
 
 
+def make_data(n_samples: int, n_features: int, seed: int) -> np.ndarray:
+    """i.i.d. standard-normal data of shape (n_samples, n_features)."""
+    return np.random.default_rng(seed).standard_normal((n_samples, n_features))
+
+
+def make_collinear_data() -> np.ndarray:
+    """60 x 6 data whose last column is exactly the sum of the first two
+    (collinear with n > p: a singular covariance that stresses the solvers)."""
+    X = make_data(60, 6, seed=12)
+    X[:, 5] = X[:, 0] + X[:, 1]
+    return X
+
+
 class Frame:
     """Minimal DataFrame stand-in: ``columns`` plus array conversion, which is
     all the estimator relies on (pandas and polars both provide these)."""

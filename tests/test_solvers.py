@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from conftest import fit_cov, make_spd_cov
+from conftest import fit_cov, make_collinear_data, make_spd_cov
 
 
 def test_primal_dual_agree(spd_cov):
@@ -55,11 +55,7 @@ def test_dual_survives_collinear_data():
     """Regression: on exactly collinear data the dual R-step can turn R
     indefinite; it must recover (primal fallback) instead of collapsing to the
     empty graph and reporting convergence."""
-    rng = np.random.default_rng(12)
-    X = rng.standard_normal((60, 6))
-    X[:, 5] = X[:, 0] + X[:, 1]
-    Xc = X - X.mean(0)
-    S = Xc.T @ Xc / 60
+    S = np.cov(make_collinear_data(), rowvar=False, bias=True)
     primal = fit_cov(S, alpha=0.15, method="primal", max_iter=20000)
     dual = fit_cov(S, alpha=0.15, method="dual", max_iter=20000)
     assert primal.converged_ and dual.converged_
