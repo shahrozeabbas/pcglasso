@@ -5,7 +5,7 @@
 //! ``pcglasso_fit`` for one covariance matrix and ``pcglasso_fit_map`` for
 //! parallel fits on column groups of a data matrix or covariance. Each fit is
 //! returned as a dict keyed by the fitted ``PCGLasso`` attribute names, plus
-//! optionally ``state_`` (the warm-start ``(W, d)``) and ``c_too_large``. Targets pyo3 / rust-numpy 0.22.
+//! optionally ``state_`` (the warm-start ``d``) and ``c_too_large``. Targets pyo3 / rust-numpy 0.22.
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -46,13 +46,10 @@ fn fit_to_dict(py: Python<'_>, f: Fit, keep_state: bool) -> PyResult<Bound<'_, P
     out.set_item("n_iter_", f.n_iter)?;
     out.set_item("converged_", f.converged)?;
     out.set_item("c_", f.c)?;
-    // Warm-start state (W, d), only when asked for: R is recoverable from
-    // partial_correlation_, so it is never returned twice.
+    // Warm-start state, only when asked for: just d. R is recoverable from
+    // partial_correlation_, and W is rebuilt from R by the next fit.
     if keep_state {
-        out.set_item(
-            "state_",
-            (f.w.into_pyarray_bound(py), f.d.into_pyarray_bound(py)),
-        )?;
+        out.set_item("state_", f.d.into_pyarray_bound(py))?;
     }
     out.set_item("c_too_large", f.c_too_large)?;
     if let Some(location) = f.location {
@@ -66,11 +63,11 @@ fn fit_to_dict(py: Python<'_>, f: Fit, keep_state: bool) -> PyResult<Bound<'_, P
 /// matrix when ``precomputed`` (validated here).
 ///
 /// ``c_opt=None`` selects the default diagonal parameter; ``warm_*`` is an
-/// optional correlation-scale ``(R, W, d)`` warm start (all-or-nothing);
+/// optional correlation-scale ``(R, d)`` warm start (both or neither);
 /// otherwise the fit starts from the empty graph. Raises ``ValueError`` for
 /// invalid input.
 #[pyfunction]
-#[pyo3(signature = (x, alpha, c_opt, method, max_iter, tol, precomputed, assume_centered, keep_state, warm_r=None, warm_w=None, warm_d=None))]
+#[pyo3(signature = (x, alpha, c_opt, method, max_iter, tol, precomputed, assume_centered, keep_state, warm_r=None, warm_d=None))]
 #[allow(clippy::too_many_arguments)]
 fn pcglasso_fit<'py>(
     py: Python<'py>,
@@ -84,16 +81,11 @@ fn pcglasso_fit<'py>(
     assume_centered: bool,
     keep_state: bool,
     warm_r: Option<PyReadonlyArray2<'py, f64>>,
-    warm_w: Option<PyReadonlyArray2<'py, f64>>,
     warm_d: Option<PyReadonlyArray1<'py, f64>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let m = parse_method(method)?;
-    let warm = match (warm_r, warm_w, warm_d) {
-        (Some(r), Some(w), Some(d)) => Some((
-            r.as_array().to_owned(),
-            w.as_array().to_owned(),
-            d.as_array().to_owned(),
-        )),
+    let warm = match (warm_r, warm_d) {
+        (Some(r), Some(d)) => Some((r.as_array().to_owned(), d.as_array().to_owned())),
         _ => None,
     };
     let x_view = x.as_array();

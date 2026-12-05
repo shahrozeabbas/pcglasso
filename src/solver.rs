@@ -195,7 +195,10 @@ fn r_step_blocks(
 ///
 /// * `alpha`  - L1 penalty on the off-diagonal partial correlations.
 /// * `c_diag` - diagonal parameter `c` (= `1 - alpha_paper1`).
-/// * `warm`   - optional `(R, W, d)` warm start (correlation scale).
+/// * `warm`   - optional `(R, d)` warm start (correlation scale). `W = R^{-1}` is
+///   rebuilt here rather than trusted from the caller: an inconsistent W makes
+///   the primal solve the wrong column problems and can converge to a wrong
+///   answer. A warm R that is not positive definite falls back to a cold start.
 pub fn solve(
     c_mat: Array2<f64>,
     alpha: f64,
@@ -203,15 +206,16 @@ pub fn solve(
     method: Method,
     max_iter: usize,
     tol: f64,
-    warm: Option<(Array2<f64>, Array2<f64>, Array1<f64>)>,
+    warm: Option<(Array2<f64>, Array1<f64>)>,
 ) -> SolveResult {
     let p = c_mat.nrows();
 
-    let (mut r_mat, mut w_mat, mut d) = match warm {
-        Some((r, w, dd)) if r.nrows() == p && w.nrows() == p && dd.len() == p => (r, w, dd),
-        // Cold start: empty graph R = I (=> W = I) and unit diagonal.
-        _ => (Array2::eye(p), Array2::eye(p), Array1::ones(p)),
-    };
+    let warm = warm
+        .filter(|(r, dd)| r.nrows() == p && dd.len() == p)
+        .and_then(|(r, dd)| exact_inverse(&r).map(|(w, _)| (r, w, dd)));
+    // Cold start: empty graph R = I (=> W = I) and unit diagonal.
+    let (mut r_mat, mut w_mat, mut d) =
+        warm.unwrap_or_else(|| (Array2::eye(p), Array2::eye(p), Array1::ones(p)));
 
     // The dual's coefficients persist across outer iterations (see r_dual.rs).
     let mut beta = match method {

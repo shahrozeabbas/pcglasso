@@ -7,8 +7,8 @@ use numpy::ndarray::{Array1, Array2, ArrayView2};
 use crate::common::psd_rank;
 use crate::solver::{solve, Method, SolveResult};
 
-/// A correlation-scale `(R, W, d)` warm start from a previous fit.
-pub type WarmStart = (Array2<f64>, Array2<f64>, Array1<f64>);
+/// A correlation-scale `(R, d)` warm start from a previous fit.
+pub type WarmStart = (Array2<f64>, Array1<f64>);
 
 /// Pivots (on the unit-diagonal correlation scale) below this count as zero
 /// when detecting rank deficiency.
@@ -22,7 +22,6 @@ pub struct Fit {
     pub partial_correlation: Array2<f64>,
     pub adjacency: Array2<bool>,
     pub covariance: Array2<f64>,
-    pub w: Array2<f64>,
     pub d: Array1<f64>,
     pub n_iter: usize,
     pub converged: bool,
@@ -94,7 +93,6 @@ fn assemble(res: SolveResult, sd: &Array1<f64>, c: f64, c_too_large: bool) -> Fi
         partial_correlation,
         adjacency,
         covariance,
-        w: res.w,
         d: res.d,
         n_iter: res.n_iter,
         converged: res.converged,

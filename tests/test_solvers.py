@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
+
+from pcglasso import ConvergenceWarning
 
 from conftest import fit_cov, make_collinear_data, make_spd_cov
 
@@ -64,3 +67,23 @@ def test_dual_survives_collinear_data():
     R = -dual.partial_correlation_
     np.fill_diagonal(R, 1.0)
     assert np.linalg.eigvalsh(R).min() > 0.0
+
+
+@pytest.mark.parametrize("method", ["primal", "dual"])
+@pytest.mark.parametrize("bad_d", ["scaled", "random"])
+def test_corrupted_warm_state_cannot_change_the_answer(spd_cov, method, bad_d):
+    """The warm-start state is only a starting point: R comes from the last
+    fit and W = R^{-1} is rebuilt, so even a badly wrong stored d still
+    converges to the same estimate as a clean fit. (Previously a stored,
+    inconsistent W could make the primal converge to a wrong answer.)"""
+    clean = fit_cov(spd_cov, alpha=0.1, method=method, tol=1e-7)
+    model = fit_cov(spd_cov, alpha=0.1, method=method, tol=1e-7, warm_start=True)
+    d = model._state
+    model._state = {
+        "scaled": 50.0 * d,
+        "random": np.random.default_rng(0).uniform(0.1, 10.0, size=d.shape),
+    }[bad_d]
+    model.fit(spd_cov)
+    assert model.converged_
+    assert np.allclose(model.precision_, clean.precision_, atol=1e-5)
+    assert np.array_equal(model.adjacency_, clean.adjacency_)

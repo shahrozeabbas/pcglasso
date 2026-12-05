@@ -69,24 +69,10 @@ def test_high_alpha_is_diagonal():
     assert int(np.sum(res.adjacency_)) == 0
 
 
-def _r(model):
-    """The solver's R (-partial correlations, unit diagonal)."""
-    R = -model.partial_correlation_
-    np.fill_diagonal(R, 1.0)
-    return R
-
-
 def test_partial_correlation_exactly_symmetric(spd_cov, method):
     """The solver returns an exactly symmetric R for both methods."""
     pc = fit_cov(spd_cov, alpha=0.1, method=method).partial_correlation_
     assert np.array_equal(pc, pc.T)
-
-
-def test_state_w_is_inverse_of_r(spd_cov, method):
-    """The warm-start W is refreshed to the exact inverse of R."""
-    model = fit_cov(spd_cov, alpha=0.1, method=method, warm_start=True)
-    W, _ = model._state
-    assert np.allclose(_r(model) @ W, np.eye(W.shape[0]), atol=1e-8)
 
 
 def test_no_state_kept_without_warm_start(spd_cov):
