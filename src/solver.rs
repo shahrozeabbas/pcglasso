@@ -42,10 +42,9 @@ fn all_finite(m: &Array2<f64>) -> bool {
     m.iter().all(|x| x.is_finite())
 }
 
-/// Connected components of `{|S'_ij| > alpha}` with `S' = D C D`; indices
+/// Connected components of the graph on `0..p` with the given edge rule; indices
 /// ascending within each component, components ordered by smallest index.
-fn components(c_mat: &Array2<f64>, d: &Array1<f64>, alpha: f64) -> Vec<Vec<usize>> {
-    let p = d.len();
+fn components(p: usize, edge: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
     let mut seen = vec![false; p];
     let mut comps = Vec::new();
     let mut stack = Vec::new();
@@ -58,9 +57,9 @@ fn components(c_mat: &Array2<f64>, d: &Array1<f64>, alpha: f64) -> Vec<Vec<usize
         let mut comp = Vec::new();
         while let Some(i) = stack.pop() {
             comp.push(i);
-            for j in 0..p {
-                if !seen[j] && (d[i] * c_mat[[i, j]] * d[j]).abs() > alpha {
-                    seen[j] = true;
+            for (j, s) in seen.iter_mut().enumerate() {
+                if !*s && edge(i, j) {
+                    *s = true;
                     stack.push(j);
                 }
             }
@@ -231,7 +230,7 @@ pub fn solve(
 
         // D given R, then R given D (screened into independent blocks).
         d_update(&mut d, &r_mat, &c_mat, c_diag, inner_tol, MAX_D_ITER);
-        let comps = components(&c_mat, &d, alpha);
+        let comps = components(p, |i, j| (d[i] * c_mat[[i, j]] * d[j]).abs() > alpha);
         let ok = if comps.len() == 1 {
             r_step(method, &mut r_mat, &mut w_mat, &mut beta, &c_mat, &d, alpha, inner_tol)
         } else {
@@ -264,16 +263,23 @@ pub fn solve(
         }
     }
 
-    // One Cholesky of R gives the log-det for the objective and an exact
+    // Cholesky of R gives the log-det for the objective and an exact
     // W = R^{-1}: the dual only keeps W approximately, and the primal's rank
     // updates drift, while warm starts and covariance_ need the true inverse.
-    // If R is not numerically PD, keep the solver's W and report NaN.
-    let objective = match cholesky(&r_mat) {
-        Some(l) => {
-            w_mat = inverse_from_chol(&l, p);
-            full_objective(&r_mat, &d, &c_mat, alpha, c_diag, logdet_from_chol(&l, p))
+    // R is block diagonal over the connected components of its support, so
+    // each block is factored on its own. If R is not numerically PD, keep the
+    // solver's W and report NaN.
+    let objective = match exact_inverse(&r_mat) {
+        Some((w, logdet)) => {
+            w_mat = w;
+            full_objective(&r_mat, &d, &c_mat, alpha, c_diag, logdet)
         }
-        None => f64::NAN,
+        None => {
+            // A non-PD final R is not a valid estimate, whatever the step
+            // sizes said: do not report convergence.
+            converged = false;
+            f64::NAN
+        }
     };
 
     SolveResult {
@@ -284,4 +290,28 @@ pub fn solve(
         converged,
         objective,
     }
+}
+
+/// `(R^{-1}, log det R)` block by block over the connected components of R's
+/// support (exact, since R is block diagonal there); `None` if a block is not
+/// numerically positive definite.
+fn exact_inverse(r_mat: &Array2<f64>) -> Option<(Array2<f64>, f64)> {
+    let p = r_mat.nrows();
+    let mut w = Array2::<f64>::zeros((p, p));
+    let mut logdet = 0.0;
+    for comp in components(p, |i, j| r_mat[[i, j]] != 0.0) {
+        if let [i] = comp[..] {
+            let r = r_mat[[i, i]];
+            if r.is_nan() || r <= 0.0 {
+                return None;
+            }
+            w[[i, i]] = 1.0 / r;
+            logdet += r.ln();
+            continue;
+        }
+        let l = cholesky(&gather(&r_mat.view(), &comp))?;
+        logdet += logdet_from_chol(&l, comp.len());
+        scatter(&mut w, &inverse_from_chol(&l, comp.len()), &comp);
+    }
+    Some((w, logdet))
 }

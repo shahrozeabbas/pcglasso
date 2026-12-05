@@ -15,72 +15,91 @@ pub fn soft_threshold(x: f64, lam: f64) -> f64 {
     }
 }
 
+/// Dot product of two equal-length slices, accumulated in 8 independent lanes
+/// so the compiler can vectorise it (a single running sum cannot be reordered).
+#[inline]
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut acc = [0.0f64; 8];
+    let chunks = n / 8;
+    for c in 0..chunks {
+        let (x, y) = (&a[c * 8..c * 8 + 8], &b[c * 8..c * 8 + 8]);
+        for k in 0..8 {
+            acc[k] += x[k] * y[k];
+        }
+    }
+    let mut s = acc.iter().sum::<f64>();
+    for k in chunks * 8..n {
+        s += a[k] * b[k];
+    }
+    s
+}
+
 /// Hand-rolled Cholesky factorisation `m = L L^T` (no LAPACK dependency).
 /// Returns the lower factor `L` row-major (`L[i * p + j]`), or `None` if `m`
-/// is not numerically positive definite. Reads only the lower triangle.
+/// is not numerically positive definite. Reads only the lower triangle. Each
+/// entry is a dot product of two contiguous row prefixes of `L`.
 pub fn cholesky(m: &Array2<f64>) -> Option<Vec<f64>> {
     let p = m.nrows();
     let mut l = vec![0.0f64; p * p];
     for i in 0..p {
         for j in 0..=i {
-            let mut sum = m[[i, j]];
-            for k in 0..j {
-                sum -= l[i * p + k] * l[j * p + k];
-            }
+            let s = m[[i, j]] - dot(&l[i * p..i * p + j], &l[j * p..j * p + j]);
             if i == j {
-                if sum <= 0.0 {
+                if s <= 0.0 {
                     return None;
                 }
-                l[i * p + j] = sum.sqrt();
+                l[i * p + i] = s.sqrt();
             } else {
-                l[i * p + j] = sum / l[j * p + j];
+                l[i * p + j] = s / l[j * p + j];
             }
         }
     }
     Some(l)
 }
 
-/// Numerical rank of a symmetric positive-semidefinite matrix by Cholesky with
-/// diagonal pivoting: always eliminate the largest remaining pivot, and stop
-/// once every remaining pivot is below `tol`. Returns `None` if the matrix is
-/// detectably indefinite, i.e. the remaining Schur complement is not ~0 (a PSD
-/// matrix has `|a_il| <= sqrt(a_ii a_ll) < tol` there).
+/// Numerical rank of a symmetric positive-semidefinite matrix by left-looking
+/// Cholesky with diagonal pivoting: always eliminate the variable with the
+/// largest remaining pivot, and stop once every remaining pivot is below `tol`.
+/// Returns `None` if the matrix is detectably indefinite, i.e. the remaining
+/// Schur complement is not ~0 (a PSD matrix has `|s_il| <= sqrt(s_ii s_ll) <
+/// tol` there). `L` is kept row-major in the original variable order, so every
+/// update is a dot product of contiguous row prefixes.
 pub fn psd_rank(m: &Array2<f64>, tol: f64) -> Option<usize> {
     let p = m.nrows();
-    let mut a = m.to_owned();
+    let mut l = vec![0.0f64; p * p];
+    let mut resid: Vec<f64> = (0..p).map(|i| m[[i, i]]).collect();
     let mut active: Vec<usize> = (0..p).collect();
-    let mut col = vec![0.0f64; p];
-    while !active.is_empty() {
-        let (pos, j) = active
-            .iter()
-            .enumerate()
-            .max_by(|x, y| a[[*x.1, *x.1]].total_cmp(&a[[*y.1, *y.1]]))
-            .map(|(pos, &j)| (pos, j))
-            .unwrap();
-        let piv = a[[j, j]];
-        if piv < tol {
-            for &i in &active {
-                for &l in &active {
-                    if a[[i, l]].abs() > tol {
-                        return None;
-                    }
-                }
-            }
+    let mut rank = 0;
+    while let Some((pos, &j)) = active
+        .iter()
+        .enumerate()
+        .max_by(|x, y| resid[*x.1].total_cmp(&resid[*y.1]))
+    {
+        if resid[j] < tol {
             break;
         }
         active.swap_remove(pos);
-        let s = piv.sqrt();
+        let s = resid[j].sqrt();
+        l[j * p + rank] = s;
         for &i in &active {
-            col[i] = a[[i, j]] / s;
+            let v = (m[[i, j]] - dot(&l[i * p..i * p + rank], &l[j * p..j * p + rank])) / s;
+            l[i * p + rank] = v;
+            resid[i] -= v * v;
         }
-        for &i in &active {
-            let ci = col[i];
-            for &l in &active {
-                a[[i, l]] -= ci * col[l];
+        rank += 1;
+    }
+    // The remaining Schur complement must be ~0 for a PSD matrix.
+    for &i in &active {
+        for &k in &active {
+            let s = m[[i, k]] - dot(&l[i * p..i * p + rank], &l[k * p..k * p + rank]);
+            if s.abs() > tol {
+                return None;
             }
         }
     }
-    Some(p - active.len())
+    Some(rank)
 }
 
 /// `log det m` from its Cholesky factor.
@@ -89,29 +108,26 @@ pub fn logdet_from_chol(l: &[f64], p: usize) -> f64 {
 }
 
 /// `m^{-1} = L^{-T} L^{-1}` from its Cholesky factor; exactly symmetric.
+///
+/// Row `j` of `t` holds column `j` of `L^{-1}` (zero before position `j`),
+/// found by forward substitution with contiguous dot products; then
+/// `(m^{-1})_{ij} = sum_{k >= max(i, j)} t[i][k] t[j][k]` is again a dot
+/// product of contiguous row suffixes.
 pub fn inverse_from_chol(l: &[f64], p: usize) -> Array2<f64> {
-    // Lower-triangular L^{-1} by forward substitution, row-major.
-    let mut li = vec![0.0f64; p * p];
+    let mut t = vec![0.0f64; p * p];
     for j in 0..p {
-        li[j * p + j] = 1.0 / l[j * p + j];
+        t[j * p + j] = 1.0 / l[j * p + j];
         for i in j + 1..p {
-            let mut sum = 0.0;
-            for k in j..i {
-                sum += l[i * p + k] * li[k * p + j];
-            }
-            li[i * p + j] = -sum / l[i * p + i];
+            let s = dot(&l[i * p + j..i * p + i], &t[j * p + j..j * p + i]);
+            t[j * p + i] = -s / l[i * p + i];
         }
     }
-    // (L^{-T} L^{-1})_{ij} = sum_{k >= max(i, j)} L^{-1}_{ki} L^{-1}_{kj}.
     let mut inv = Array2::<f64>::zeros((p, p));
     for i in 0..p {
         for j in 0..=i {
-            let mut sum = 0.0;
-            for k in i..p {
-                sum += li[k * p + i] * li[k * p + j];
-            }
-            inv[[i, j]] = sum;
-            inv[[j, i]] = sum;
+            let s = dot(&t[i * p + i..i * p + p], &t[j * p + i..j * p + p]);
+            inv[[i, j]] = s;
+            inv[[j, i]] = s;
         }
     }
     inv
