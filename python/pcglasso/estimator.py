@@ -58,7 +58,10 @@ class PCGLasso:
         Coordinate-descent variant; both target the same estimate.
         ``"dual"`` (``pcglassoFast_Dual``) adapts the GLASSO dual and is
         usually the faster; ``"primal"`` (``pcglassoFast``) updates the partial
-        correlations directly with the closed-form Theorem-5 kernel.
+        correlations directly with the closed-form Theorem-5 kernel. If the
+        fitted graph is dense (roughly over half of all possible edges, which
+        usually means a very small ``alpha``), ``"primal"`` is often faster,
+        up to about 4x.
     max_iter : int, default 1000
         Maximum number of outer (biconvex) iterations. A
         :class:`ConvergenceWarning` is issued if it is reached.

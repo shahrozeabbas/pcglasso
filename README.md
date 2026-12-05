@@ -173,6 +173,11 @@ The package includes two coordinate-descent solvers from Bogdan et al. (2026):
 Both solvers target the same estimate; the choice affects speed, not the kind
 of graph you get. Hub detection comes from the PCGLASSO objective itself.
 
+If your fitted graph is dense (roughly over half of all possible edges, which
+usually means a very small `alpha`), `method='primal'` is often faster, up to
+about 4x. For the sparse networks PCGLASSO is typically used for, the default
+`method='dual'` is usually 2-5x faster.
+
 Both solvers use a Rust core through PyO3 and maturin. The hot loop does not
 require BLAS or LAPACK, which helps keep wheels portable.
 
