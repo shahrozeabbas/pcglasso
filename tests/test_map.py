@@ -59,8 +59,8 @@ def test_map_dict_and_names():
     frame = Frame(data, ["a", "b", "c", "d", "e"])
     fits = PCGLasso(alpha=0.1).map(frame, {"first": ["a", "b", "c"], "last": ["c", "e"]})
     assert list(fits) == ["first", "last"]
-    assert list(fits["first"].names_) == ["a", "b", "c"]
-    assert list(fits["last"].names_) == ["c", "e"]
+    assert list(fits["first"].feature_names_in_) == ["a", "b", "c"]
+    assert list(fits["last"].feature_names_in_) == ["c", "e"]
     ref = PCGLasso(alpha=0.1).fit(data[:, [2, 4]])
     assert np.allclose(fits["last"].precision_, ref.precision_, atol=1e-10)
 
@@ -69,7 +69,7 @@ def test_map_positions_with_names():
     """Integers are positions even when X has column names."""
     data = _make_data(60, 4, seed=3)
     fits = PCGLasso(alpha=0.1).map(Frame(data, ["w", "x", "y", "z"]), [[1, 3]])
-    assert list(fits[0].names_) == ["x", "z"]
+    assert list(fits[0].feature_names_in_) == ["x", "z"]
 
 
 def test_map_precomputed_uses_sub_blocks(spd_cov, method):

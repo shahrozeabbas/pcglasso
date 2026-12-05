@@ -106,8 +106,8 @@ class PCGLasso:
         The resolved diagonal parameter.
     n_features_in_ : int
         Number of features seen during fit.
-    names_ : ndarray
-        Column names, if ``X`` had a ``columns`` attribute (e.g. a pandas or
+    feature_names_in_ : ndarray
+        Feature names, if ``X`` had a ``columns`` attribute (e.g. a pandas or
         polars DataFrame).
     """
 
@@ -205,7 +205,7 @@ class PCGLasso:
         for name, value in raw.items():
             setattr(self, name, value)
         self.n_features_in_ = self.precision_.shape[0]
-        for name, value in (("location_", location), ("names_", names)):
+        for name, value in (("location_", location), ("feature_names_in_", names)):
             if value is not None:
                 setattr(self, name, value)
             elif hasattr(self, name):
@@ -273,7 +273,7 @@ class PCGLasso:
         -------
         list or dict of PCGLasso
             One fitted copy of this model per group, with
-            ``names_`` set to the group's column names when known.
+            ``feature_names_in_`` set to the group's column names when known.
             ``warm_start`` does not apply.
         """
         alpha, c_opt, precomputed = self._checked()

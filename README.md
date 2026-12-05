@@ -50,7 +50,7 @@ List the connections, strongest first:
 
 ```python
 pc = model.partial_correlation_
-names = model.names_
+names = model.feature_names_in_
 i, j = np.nonzero(np.triu(model.adjacency_))     # each edge once
 for a, b, w in sorted(zip(names[i], names[j], pc[i, j]), key=lambda e: -abs(e[2])):
     print(f"{a} — {b}: {w:+.2f}")
@@ -70,7 +70,7 @@ two weather edges remain. (In this simulation the true strength of each is about
 ## Reading the results
 
 A fitted model has these attributes. The matrices are NumPy arrays whose rows
-and columns follow the columns of your data (`names_` when you pass
+and columns follow the columns of your data (`feature_names_in_` when you pass
 a DataFrame).
 
 | Attribute | What it is |
@@ -80,7 +80,7 @@ a DataFrame).
 | `precision_` | The estimated inverse covariance matrix, in the units of your data. |
 | `covariance_` | The covariance implied by the model (the inverse of `precision_`). |
 | `location_` | The column means that were removed. |
-| `names_` | Column names, when the input was a DataFrame. |
+| `feature_names_in_` | Column names, when the input was a DataFrame. |
 | `converged_`, `n_iter_` | Whether the solver reached its tolerance, and in how many iterations. |
 
 `print(model)` shows the settings you changed and, once fitted, a one-line
@@ -141,7 +141,7 @@ and interpret, that is often the better trade.
 ### Use your own column names
 
 Pass a pandas DataFrame (or another table with a `.columns` attribute that
-converts to a NumPy array) and the names are kept in `names_`, in the
+converts to a NumPy array) and the names are kept in `feature_names_in_`, in the
 same order as the rows and columns of every result matrix.
 
 ### Start from a covariance matrix
@@ -167,7 +167,7 @@ fits = PCGLasso(alpha=0.1).map(expression, {
 }, n_jobs=-1)
 
 fits["p53"].partial_correlation_
-fits["p53"].names_      # ['TP53', 'MDM2', 'CDKN1A', 'BAX']
+fits["p53"].feature_names_in_      # ['TP53', 'MDM2', 'CDKN1A', 'BAX']
 ```
 
 Each group gets exactly the result `fit` would give on those columns. The model
