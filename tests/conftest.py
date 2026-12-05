@@ -12,6 +12,13 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from pcglasso import PCGLasso
+
+
+def fit_cov(S, alpha, **params):
+    """Fit PCGLasso on a covariance matrix (covariance="precomputed")."""
+    return PCGLasso(alpha, covariance="precomputed", **params).fit(S)
+
 
 def make_spd_cov(p: int, n: int, seed: int) -> np.ndarray:
     """Empirical covariance of a hub-and-spoke Gaussian (positive definite)."""
@@ -40,6 +47,18 @@ def make_rank_deficient_cov(p: int, n: int, seed: int) -> np.ndarray:
     x = rng.standard_normal((n, p))
     s = (x.T @ x) / n
     return np.ascontiguousarray((s + s.T) * 0.5)
+
+
+class Frame:
+    """Minimal DataFrame stand-in: ``columns`` plus array conversion, which is
+    all the estimator relies on (pandas and polars both provide these)."""
+
+    def __init__(self, data, columns):
+        self._data = data
+        self.columns = columns
+
+    def __array__(self, dtype=None, copy=None):
+        return np.asarray(self._data, dtype=dtype)
 
 
 @pytest.fixture

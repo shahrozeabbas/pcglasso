@@ -70,39 +70,51 @@ of the fitted graph.
 The most readable output is often `adjacency_`, a boolean matrix showing which
 variables are connected after the model has removed weaker indirect effects.
 
-If you already have a covariance or correlation matrix, use the functional API:
+If you already have a covariance or correlation matrix, pass it to `fit` with
+`covariance="precomputed"`:
 
 ```python
-from pcglasso import pcglasso
-
-res = pcglasso(S, alpha=0.1, c=None, method='dual')
-res.precision_, res.partial_correlation_, res.objective_
+model = PCGLasso(alpha=0.1, covariance="precomputed").fit(S)
+model.precision_, model.partial_correlation_
 ```
 
-## Mapping over column subsets
+## Fitting many column groups
 
-Use `pcglasso_map` when you want to run the same PCGLASSO fit across many
-subsets of columns from one data matrix. This is useful for resampling,
-screening local neighborhoods, or fitting many overlapping feature groups.
+`map` fits the same model separately on many groups of columns of one dataset,
+in parallel in the Rust core. Groups can overlap and differ in size, and can be
+given by column position or, for a DataFrame, by column name. A dict of groups
+returns a dict of fitted models with the same keys; a list returns a list.
 
 ```python
-from pcglasso import pcglasso_map
+model = PCGLasso(alpha=0.1)
 
-index_sets = [
-    [0, 1, 2, 3],
-    [2, 3, 4, 5],
-    [10, 11, 12],
-]
+fits = model.map(df, {
+    "p53":   ["TP53", "MDM2", "CDKN1A", "BAX"],
+    "cycle": ["CCND1", "CDK4", "RB1"],
+}, n_jobs=-1)
 
-results = pcglasso_map(X, index_sets, alpha=0.1, n_jobs=-1)
+fits["p53"]                      # a fitted PCGLasso
+fits["p53"].partial_correlation_
+fits["p53"].feature_names_in_    # ['TP53', 'MDM2', 'CDKN1A', 'BAX']
 
-results[0].adjacency_             # graph for columns [0, 1, 2, 3]
-results[0].partial_correlation_   # direct relationships for that subset
+fits = model.map(X, [[0, 1, 2, 3], [2, 3, 4, 5]])   # positions, list in -> list out
 ```
 
-`pcglasso_map` returns one `PCGLassoResult` per subset, identical to fitting
-`PCGLasso` on `X[:, subset]`. It runs the independent fits in parallel in the
-Rust core; `n_jobs=-1` uses all available cores, `n_jobs=1` runs serially.
+Each group is fitted exactly as `fit` would fit those columns (with
+`covariance="precomputed"`, the covariance sub-block). `n_jobs=-1` uses all
+cores, `n_jobs=1` runs serially. The model you call `map` on is left unchanged.
+
+For other kinds of repeated fits (bootstrap resamples, separate datasets, a grid
+of `alpha` values), run `fit` in a thread pool: the solver releases the GIL, so
+threads run in parallel. Use a fresh estimator per task:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+params = PCGLasso(alpha=0.1).get_params()
+with ThreadPoolExecutor() as pool:
+    fits = list(pool.map(lambda X_b: PCGLasso(**params).fit(X_b), resamples))
+```
 
 ## Choosing `alpha`
 
@@ -164,13 +176,15 @@ Other parameters:
 - `max_iter`: maximum number of outer iterations. A `pcglasso.ConvergenceWarning`
   is issued if it is reached before `tol`.
 - `tol`: convergence tolerance.
+- `covariance`: `"precomputed"` to pass a covariance matrix to `fit` and `map`
+  instead of data.
 - `assume_centered`: whether input data has already been centered.
 
 ## Status
 
 This is an early Python implementation. The implementation follows the original
-R package and the source papers; CI currently builds the package and runs a
-smoke test across Linux, macOS, and Windows.
+R package and the source papers; CI builds the package and runs the test suite
+on Linux, macOS, and Windows.
 
 ## References
 

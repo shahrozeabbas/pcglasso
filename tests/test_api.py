@@ -5,29 +5,48 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from pcglasso import PCGLasso, PCGLassoResult, pcglasso
+from pcglasso import PCGLasso
+
+from conftest import Frame, fit_cov
 
 
-def test_functional_returns_result(spd_cov, method):
-    res = pcglasso(spd_cov, alpha=0.1, method=method)
-    assert isinstance(res, PCGLassoResult)
+def test_precomputed_fit_attributes(spd_cov, method):
+    model = fit_cov(spd_cov, alpha=0.1, method=method)
     p = spd_cov.shape[0]
-    assert res.precision_.shape == (p, p)
-    assert res.partial_correlation_.shape == (p, p)
-    assert res.adjacency_.shape == (p, p)
-    assert res.covariance_.shape == (p, p)
-    assert isinstance(res.objective_, float)
-    assert isinstance(res.n_iter_, int)
-    assert isinstance(res.converged_, bool)
-    assert isinstance(res.c_, float)
+    assert model.precision_.shape == (p, p)
+    assert model.partial_correlation_.shape == (p, p)
+    assert model.adjacency_.shape == (p, p)
+    assert model.covariance_.shape == (p, p)
+    assert isinstance(model.objective_, float)
+    assert isinstance(model.n_iter_, int)
+    assert isinstance(model.converged_, bool)
+    assert isinstance(model.c_, float)
+    assert model.n_features_in_ == p
+    assert not hasattr(model, "location_")
 
 
-def test_functional_dtypes(spd_cov):
-    res = pcglasso(spd_cov, alpha=0.1)
-    assert res.precision_.dtype == np.float64
-    assert res.partial_correlation_.dtype == np.float64
-    assert res.adjacency_.dtype == bool
+def test_dtypes(spd_cov):
+    model = fit_cov(spd_cov, alpha=0.1)
+    assert model.precision_.dtype == np.float64
+    assert model.partial_correlation_.dtype == np.float64
+    assert model.adjacency_.dtype == bool
 
+
+def test_precomputed_matches_data_fit(data_X, method):
+    """Fitting X equals fitting its MLE covariance with covariance='precomputed'."""
+    from_data = PCGLasso(alpha=0.1, method=method).fit(data_X)
+    centred = data_X - data_X.mean(axis=0)
+    S = centred.T @ centred / data_X.shape[0]
+    from_cov = fit_cov(S, alpha=0.1, method=method)
+    assert np.allclose(from_data.precision_, from_cov.precision_, atol=1e-10)
+    assert np.array_equal(from_data.adjacency_, from_cov.adjacency_)
+
+
+def test_precomputed_refit_clears_location(data_X, spd_cov):
+    model = PCGLasso(alpha=0.1).fit(data_X)
+    assert hasattr(model, "location_")
+    model.set_params(covariance="precomputed").fit(spd_cov)
+    assert not hasattr(model, "location_")
 
 def test_estimator_fit_returns_self(data_X, method):
     model = PCGLasso(alpha=0.1, method=method)
@@ -66,6 +85,7 @@ def test_get_set_params_roundtrip():
         "max_iter",
         "tol",
         "warm_start",
+        "covariance",
         "assume_centered",
     }
     model.set_params(alpha=0.2, method="dual")
@@ -87,21 +107,9 @@ def test_feature_names_from_dataframe():
     model = PCGLasso(alpha=0.1).fit(df)
     assert list(model.feature_names_in_) == cols
 
-
-class _Frame:
-    """Minimal DataFrame stand-in: ``columns`` plus array conversion."""
-
-    def __init__(self, data, columns):
-        self._data = data
-        self.columns = columns
-
-    def __array__(self, dtype=None, copy=None):
-        return np.asarray(self._data, dtype=dtype)
-
-
 def test_feature_names_cleared_on_array_refit():
     data = np.random.default_rng(0).standard_normal((80, 4))
-    model = PCGLasso(alpha=0.1).fit(_Frame(data, list("abcd")))
+    model = PCGLasso(alpha=0.1).fit(Frame(data, list("abcd")))
     assert list(model.feature_names_in_) == list("abcd")
     model.fit(data)
     assert not hasattr(model, "feature_names_in_")
@@ -133,9 +141,3 @@ def test_str_adds_fit_summary(data_X):
     assert first == "PCGLasso(alpha=0.1)"
     assert second.startswith("  fitted: p=10, edges=")
     assert "converged=True" in second
-
-
-def test_result_repr_is_a_summary(spd_cov):
-    text = repr(pcglasso(spd_cov, alpha=0.1))
-    assert text.startswith("PCGLassoResult(p=12, edges=")
-    assert "\n" not in text and "array" not in text

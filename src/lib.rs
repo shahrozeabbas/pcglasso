@@ -1,11 +1,11 @@
 //! PyO3 bindings for the PCGLASSO Rust core.
 //!
 //! Exposes two entry points that run the whole fit (cov2cor, rank and default
-//! `c`, starting point, solve, results on the original scale) with the GIL
-//! released: ``pcglasso_fit`` for one covariance matrix and
-//! ``pcglasso_fit_map`` for parallel fits on column subsets of a data matrix.
-//! Each fit is returned as a dict keyed by the ``PCGLassoResult`` field names
-//! plus ``c_too_large``. Targets pyo3 / rust-numpy 0.22.
+//! `c`, solve, results on the original scale) with the GIL released:
+//! ``pcglasso_fit`` for one covariance matrix and ``pcglasso_fit_map`` for
+//! parallel fits on column groups of a data matrix or covariance. Each fit is
+//! returned as a dict keyed by the fitted ``PCGLasso`` attribute names, plus
+//! ``state_`` (warm-start triple) and ``c_too_large``. Targets pyo3 / rust-numpy 0.22.
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -23,7 +23,7 @@ mod r_primal;
 mod solver;
 
 use fit::{fit_covariance, validate_covariance, Fit};
-use map::fit_subset;
+use map::{fit_group, Source};
 use solver::Method;
 
 fn parse_method(method: &str) -> PyResult<Method> {
@@ -98,12 +98,14 @@ fn pcglasso_fit<'py>(
     fit_to_dict(py, fit)
 }
 
-/// Parallel PCGLASSO over column subsets of a data matrix ``x``
-/// (n_samples x n_features). ``indptr``/``indices`` pack the subsets in CSR
-/// form; ``n_threads=0`` uses the Rayon default. Returns one dict per subset,
-/// or raises ``ValueError`` naming the first subset that cannot be fitted.
+/// Parallel PCGLASSO over column groups of ``x``: a data matrix
+/// (n_samples x n_features), or a covariance when ``precomputed`` (validated
+/// here once, then each group uses its sub-block). ``indptr``/``indices`` pack
+/// the groups in CSR form; ``n_threads=0`` uses the Rayon default. Returns one
+/// dict per group, or raises ``ValueError((group_position, message))`` for the
+/// first group that cannot be fitted.
 #[pyfunction]
-#[pyo3(signature = (x, indptr, indices, alpha, c_opt, method, max_iter, tol, n_threads=0))]
+#[pyo3(signature = (x, indptr, indices, alpha, c_opt, method, max_iter, tol, precomputed, assume_centered, n_threads=0))]
 #[allow(clippy::too_many_arguments)]
 fn pcglasso_fit_map<'py>(
     py: Python<'py>,
@@ -115,13 +117,25 @@ fn pcglasso_fit_map<'py>(
     method: &str,
     max_iter: usize,
     tol: f64,
+    precomputed: bool,
+    assume_centered: bool,
     n_threads: usize,
 ) -> PyResult<Bound<'py, PyList>> {
     let m = parse_method(method)?;
     let x_view = x.as_array();
     let indptr_slice = indptr.as_slice()?;
     let indices_slice = indices.as_slice()?;
-    let n_sets = indptr_slice.len().saturating_sub(1);
+    let n_groups = indptr_slice.len().saturating_sub(1);
+
+    let source = if precomputed {
+        validate_covariance(&x_view).map_err(PyValueError::new_err)?;
+        Source::Covariance(x_view)
+    } else {
+        Source::Data {
+            x: x_view,
+            assume_centered,
+        }
+    };
 
     let pool = ThreadPoolBuilder::new()
         .num_threads(n_threads)
@@ -131,16 +145,16 @@ fn pcglasso_fit_map<'py>(
     let fits = py
         .allow_threads(|| {
             pool.install(|| {
-                (0..n_sets)
+                (0..n_groups)
                     .into_par_iter()
                     .map(|t| {
                         let lo = indptr_slice[t] as usize;
                         let hi = indptr_slice[t + 1] as usize;
                         let cols = &indices_slice[lo..hi];
-                        fit_subset(&x_view, cols, alpha, c_opt, m, max_iter, tol)
-                            .map_err(|e| format!("index_sets[{t}]: {e}"))
+                        fit_group(&source, cols, alpha, c_opt, m, max_iter, tol)
+                            .map_err(|e| (t, e))
                     })
-                    .collect::<Result<Vec<_>, String>>()
+                    .collect::<Result<Vec<_>, (usize, String)>>()
             })
         })
         .map_err(PyValueError::new_err)?;

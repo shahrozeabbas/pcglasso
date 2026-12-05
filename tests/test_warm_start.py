@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from pcglasso import PCGLasso, pcglasso
+from pcglasso import PCGLasso
+
+from conftest import fit_cov
 
 
 def test_warm_equals_cold(data_X, method):
@@ -17,11 +19,12 @@ def test_warm_equals_cold(data_X, method):
     assert np.allclose(cold.precision_, warm.precision_, atol=1e-4)
 
 
-def test_warm_state_roundtrip(spd_cov, method):
-    """Feeding a previous result's state_ back in matches a fresh solve."""
-    first = pcglasso(spd_cov, alpha=0.1, method=method)
-    resumed = pcglasso(spd_cov, alpha=0.1, method=method, init=first.state_)
-    assert np.allclose(first.precision_, resumed.precision_, atol=1e-4)
+def test_warm_start_precomputed(spd_cov, method):
+    """Warm starts work the same way on a precomputed covariance."""
+    first = fit_cov(spd_cov, alpha=0.1, method=method)
+    model = fit_cov(spd_cov, alpha=0.1, method=method, warm_start=True)
+    model.fit(spd_cov)  # resumes from its own solution
+    assert np.allclose(first.precision_, model.precision_, atol=1e-4)
 
 
 def test_warm_start_mismatched_dim_ignored(method):
@@ -36,7 +39,7 @@ def test_warm_start_mismatched_dim_ignored(method):
 
 def test_cross_method_warm_start(spd_cov):
     """A dual state warm-starts the primal solver to the primal optimum."""
-    dual = pcglasso(spd_cov, alpha=0.1, method="dual", tol=1e-6)
-    cold = pcglasso(spd_cov, alpha=0.1, method="primal", tol=1e-6)
-    warm = pcglasso(spd_cov, alpha=0.1, method="primal", tol=1e-6, init=dual.state_)
-    assert np.allclose(cold.precision_, warm.precision_, atol=1e-4)
+    cold = fit_cov(spd_cov, alpha=0.1, method="primal", tol=1e-6)
+    model = fit_cov(spd_cov, alpha=0.1, method="dual", tol=1e-6, warm_start=True)
+    model.set_params(method="primal").fit(spd_cov)
+    assert np.allclose(cold.precision_, model.precision_, atol=1e-4)
