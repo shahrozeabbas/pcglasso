@@ -188,6 +188,12 @@ on Linux, macOS, and Windows.
 
 ## References
 
-- Carter, Rossell & Smith (2024). *Partial correlation graphical LASSO.* Scandinavian Journal of Statistics.
-- Carter & Molinari (2025). *Existence and optimisation of the partial correlation graphical lasso.*
-- Bogdan, Chojecki, Hejný, Kołodziejek & Wallin (2026). *Identifying network hubs with the partial correlation graphical LASSO.*
+- Carter, J. S., Rossell, D. & Smith, J. Q. (2024). Partial correlation graphical
+  LASSO. *Scandinavian Journal of Statistics*, 51(1), 32–63.
+- Carter, J. S. & Molinari, C. (2025). Existence and optimisation of the partial
+  correlation graphical lasso. arXiv:2510.25712.
+- Bogdan, M., Chojecki, A., Hejný, I., Kołodziejek, B. & Wallin, J. (2026).
+  Identifying network hubs with the partial correlation graphical LASSO.
+  arXiv:2508.12258.
+- Carter, J. S. PCGLASSO: Partial correlation graphical LASSO (R package).
+  https://github.com/JackStorrorCarter/PCGLASSO

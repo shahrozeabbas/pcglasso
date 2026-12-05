@@ -7,7 +7,8 @@ abstract: >-
   (PyO3 / maturin).
 type: software
 authors:
-  - name: pcglasso-dev
+  - given-names: Shahroze
+    family-names: Abbas
 license: GPL-3.0-or-later
 repository-code: 'https://github.com/shahrozeabbas/pcglasso'
 url: 'https://github.com/shahrozeabbas/pcglasso'
@@ -22,25 +23,56 @@ references:
   - type: article
     title: Partial correlation graphical LASSO
     authors:
-      - family-names: Carter
-      - family-names: Rossell
-      - family-names: Smith
+      - given-names: Jack Storror
+        family-names: Carter
+      - given-names: David
+        family-names: Rossell
+      - given-names: Jim Q.
+        family-names: Smith
     journal: Scandinavian Journal of Statistics
+    volume: 51
+    issue: '1'
+    start: 32
+    end: 63
     year: 2024
   - type: article
     title: >-
       Existence and optimisation of the partial correlation graphical lasso
     authors:
-      - family-names: Carter
-      - family-names: Molinari
+      - given-names: Jack Storror
+        family-names: Carter
+      - given-names: Cesare
+        family-names: Molinari
     year: 2025
+    status: preprint
+    url: 'https://arxiv.org/abs/2510.25712'
+    identifiers:
+      - type: other
+        value: 'arXiv:2510.25712'
   - type: article
     title: >-
       Identifying network hubs with the partial correlation graphical LASSO
     authors:
-      - family-names: Bogdan
-      - family-names: Chojecki
-      - family-names: Hejný
-      - family-names: Kołodziejek
-      - family-names: Wallin
+      - given-names: Małgorzata
+        family-names: Bogdan
+      - given-names: Adam
+        family-names: Chojecki
+      - given-names: Ivan
+        family-names: Hejný
+      - given-names: Bartosz
+        family-names: Kołodziejek
+      - given-names: Jonas
+        family-names: Wallin
     year: 2026
+    status: preprint
+    url: 'https://arxiv.org/abs/2508.12258'
+    identifiers:
+      - type: other
+        value: 'arXiv:2508.12258'
+  - type: software
+    title: 'PCGLASSO: Partial correlation graphical LASSO (R package)'
+    authors:
+      - given-names: Jack Storror
+        family-names: Carter
+    license: GPL-3.0-only
+    repository-code: 'https://github.com/JackStorrorCarter/PCGLASSO'

@@ -9,7 +9,7 @@ description = "Partial Correlation Graphical LASSO (PCGLASSO) — fast Rust-back
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "GPL-3.0-or-later" }
-authors = [{ name = "pcglasso-dev" }]
+authors = [{ name = "Shahroze Abbas" }]
 keywords = [
     "graphical-lasso",
     "partial-correlation",
