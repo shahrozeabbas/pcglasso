@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._base import solve_precision
+from ._base import _check_init_name, solve_precision
 
 _PARAM_NAMES = (
     "alpha",
@@ -12,6 +12,7 @@ _PARAM_NAMES = (
     "method",
     "max_iter",
     "tol",
+    "init",
     "warm_start",
     "assume_centered",
 )
@@ -32,18 +33,26 @@ class PCGLasso:
         Diagonal parameter. ``None`` selects a data-dependent default
         (``1`` if the correlation matrix is positive definite, otherwise
         ``0.9 * (1 - k/p)``).
-    method : {"primal", "dual"}, default "primal"
-        Coordinate-descent variant. ``"primal"`` (``pcglassoFast``) uses the
-        closed-form Theorem-5 kernel and returns partial correlations directly;
-        ``"dual"`` (``pcglassoFast_Dual``) adapts the GLASSO dual.
+    method : {"dual", "primal"}, default "dual"
+        Coordinate-descent variant; both target the same estimate.
+        ``"dual"`` (``pcglassoFast_Dual``) adapts the GLASSO dual and is
+        usually the faster; ``"primal"`` (``pcglassoFast``) updates the partial
+        correlations directly with the closed-form Theorem-5 kernel.
     max_iter : int, default 1000
-        Maximum number of outer (biconvex) iterations.
+        Maximum number of outer (biconvex) iterations. A
+        :class:`ConvergenceWarning` is issued if it is reached.
     tol : float, default 1e-4
         Outer convergence tolerance.
+    init : {"identity", "inverse"}, default "identity"
+        Starting point for a fresh fit. ``"identity"`` starts from the empty
+        graph; ``"inverse"`` from the partial correlations of the (inverse)
+        sample correlation matrix, as the R package does. Ignored when
+        ``warm_start`` resumes from a previous solution.
     warm_start : bool, default False
         When ``True``, reuse the solution of the previous :meth:`fit` as the
-        starting point of the next one. Useful for fitting a sequence of
-        similar problems (e.g. bootstrap resamples).
+        starting point of the next one (if the feature count matches).
+        Useful for fitting a sequence of similar problems (e.g. bootstrap
+        resamples).
     assume_centered : bool, default False
         If ``True``, ``X`` is assumed already centred and the covariance is
         computed about the origin; otherwise the sample mean is removed.
@@ -80,9 +89,10 @@ class PCGLasso:
         alpha,
         c=None,
         *,
-        method="primal",
+        method="dual",
         max_iter=1000,
         tol=1e-4,
+        init="identity",
         warm_start=False,
         assume_centered=False,
     ):
@@ -91,6 +101,7 @@ class PCGLasso:
         self.method = method
         self.max_iter = max_iter
         self.tol = tol
+        self.init = init
         self.warm_start = warm_start
         self.assume_centered = assume_centered
 
@@ -113,6 +124,8 @@ class PCGLasso:
         n_samples = X_arr.shape[0]
         if n_samples < 2:
             raise ValueError("Need at least 2 samples to estimate a covariance")
+        if not np.all(np.isfinite(X_arr)):
+            raise ValueError("X must contain only finite values")
         if self.assume_centered:
             location = np.zeros(X_arr.shape[1])
             Xc = X_arr
@@ -128,7 +141,8 @@ class PCGLasso:
         S, location = self._empirical_covariance(X)
         p = S.shape[0]
 
-        init = None
+        _check_init_name(self.init)
+        init = self.init
         if self.warm_start:
             state = getattr(self, "_state", None)
             if state is not None and state[0].shape[0] == p:
@@ -144,17 +158,19 @@ class PCGLasso:
             init=init,
         )
 
-        self.precision_ = res["precision"]
-        self.partial_correlation_ = res["partial_correlation"]
-        self.adjacency_ = res["adjacency"]
-        self.covariance_ = res["covariance"]
+        self.precision_ = res.precision_
+        self.partial_correlation_ = res.partial_correlation_
+        self.adjacency_ = res.adjacency_
+        self.covariance_ = res.covariance_
         self.location_ = location
-        self.objective_ = res["objective"]
-        self.n_iter_ = res["n_iter"]
-        self.converged_ = res["converged"]
-        self.c_ = res["c"]
+        self.objective_ = res.objective_
+        self.n_iter_ = res.n_iter_
+        self.converged_ = res.converged_
+        self.c_ = res.c_
         self.n_features_in_ = p
         if feature_names is not None:
             self.feature_names_in_ = np.asarray(feature_names, dtype=object)
-        self._state = res["state"]
+        elif hasattr(self, "feature_names_in_"):
+            del self.feature_names_in_  # stale from an earlier DataFrame fit
+        self._state = res.state_
         return self

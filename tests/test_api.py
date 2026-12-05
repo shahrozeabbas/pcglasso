@@ -65,6 +65,7 @@ def test_get_set_params_roundtrip():
         "method",
         "max_iter",
         "tol",
+        "init",
         "warm_start",
         "assume_centered",
     }
@@ -86,3 +87,22 @@ def test_feature_names_from_dataframe():
     df = pd.DataFrame(rng.standard_normal((80, 6)), columns=cols)
     model = PCGLasso(alpha=0.1).fit(df)
     assert list(model.feature_names_in_) == cols
+
+
+class _Frame:
+    """Minimal DataFrame stand-in: ``columns`` plus array conversion."""
+
+    def __init__(self, data, columns):
+        self._data = data
+        self.columns = columns
+
+    def __array__(self, dtype=None, copy=None):
+        return np.asarray(self._data, dtype=dtype)
+
+
+def test_feature_names_cleared_on_array_refit():
+    data = np.random.default_rng(0).standard_normal((80, 4))
+    model = PCGLasso(alpha=0.1).fit(_Frame(data, list("abcd")))
+    assert list(model.feature_names_in_) == list("abcd")
+    model.fit(data)
+    assert not hasattr(model, "feature_names_in_")

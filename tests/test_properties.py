@@ -69,3 +69,15 @@ def test_high_alpha_is_diagonal():
     s = make_spd_cov(p=10, n=300, seed=55)
     res = pcglasso(s, alpha=5.0)
     assert int(np.sum(res.adjacency_)) == 0
+
+
+def test_state_r_symmetric(spd_cov, method):
+    """The solver returns an exactly symmetric R for both methods."""
+    R, _, _ = pcglasso(spd_cov, alpha=0.1, method=method).state_
+    assert np.array_equal(R, R.T)
+
+
+def test_state_w_is_inverse_of_r(spd_cov, method):
+    """The returned W is refreshed to the exact inverse of R."""
+    R, W, _ = pcglasso(spd_cov, alpha=0.1, method=method).state_
+    assert np.allclose(R @ W, np.eye(R.shape[0]), atol=1e-8)

@@ -92,9 +92,9 @@ results[0].adjacency_             # graph for columns [0, 1, 2, 3]
 results[0].partial_correlation_   # direct relationships for that subset
 ```
 
-`pcglasso_map` returns one `PCGLassoResult` per subset. It runs the independent
-fits in parallel with Rayon; `n_jobs=-1` uses all available cores, `n_jobs=1`
-runs serially. For speed, `covariance_` is `None` in mapped results.
+`pcglasso_map` returns one `PCGLassoResult` per subset, identical to fitting
+`PCGLasso` on `X[:, subset]`. It runs the independent fits in parallel in the
+Rust core; `n_jobs=-1` uses all available cores, `n_jobs=1` runs serially.
 
 ## Choosing `alpha`
 
@@ -137,11 +137,14 @@ estimator scale invariant and helps with hub-structured graphs.
 
 The package includes two coordinate-descent solvers from Bogdan et al. (2026):
 
-- `method='primal'` (default): uses the `pcglassoFast` approach and returns
-  partial correlations directly. This is a good default, especially for
-  hub-structured problems.
-- `method='dual'`: uses the `pcglassoFast_Dual` approach, adapted from the
-  GLASSO dual. This can be faster on some generic sparse problems.
+- `method='dual'` (default): uses the `pcglassoFast_Dual` approach, adapted
+  from the GLASSO dual. It is usually the faster of the two, as Bogdan et al.
+  also report.
+- `method='primal'`: uses the `pcglassoFast` approach, updating the partial
+  correlations directly with a closed-form coordinate update.
+
+Both solvers target the same estimate; the choice affects speed, not the kind
+of graph you get. Hub detection comes from the PCGLASSO objective itself.
 
 Both solvers use a Rust core through PyO3 and maturin. The hot loop does not
 require BLAS or LAPACK, which helps keep wheels portable.
@@ -150,8 +153,12 @@ Other parameters:
 
 - `c`: diagonal parameter. When `None`, the package chooses a data-dependent
   default.
-- `max_iter`: maximum number of outer iterations.
+- `max_iter`: maximum number of outer iterations. A `pcglasso.ConvergenceWarning`
+  is issued if it is reached before `tol`.
 - `tol`: convergence tolerance.
+- `init`: starting point, `'identity'` (default, the empty graph) or
+  `'inverse'` (the partial correlations of the inverse sample correlation
+  matrix, as the R package starts).
 - `assume_centered`: whether input data has already been centered.
 
 ## Status

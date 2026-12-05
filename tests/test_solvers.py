@@ -30,8 +30,8 @@ def test_c_default_pd_is_one(spd_cov):
 
 def test_c_default_rank_deficient(rank_deficient_cov):
     res = pcglasso(rank_deficient_cov, alpha=0.1, c=None)
-    # For a rank-deficient S the default is 0.9 * (1 - k/p) < 1.
-    assert 0.0 < res.c_ < 1.0
+    # Uncentred n=12 < p=20 gives rank 12, so k = 8 and c = 0.9 * (1 - 8/20).
+    assert np.isclose(res.c_, 0.9 * (1 - 8 / 20))
 
 
 def test_converges_within_max_iter(spd_cov, method):
@@ -51,3 +51,20 @@ def test_larger_problem_converges(method):
     s = make_spd_cov(p=40, n=120, seed=321)
     res = pcglasso(s, alpha=0.15, method=method, max_iter=5000)
     assert res.converged_
+
+
+def test_dual_survives_collinear_data():
+    """Regression: on exactly collinear data the dual R-step can turn R
+    indefinite; it must recover (primal fallback) instead of collapsing to the
+    empty graph and reporting convergence."""
+    rng = np.random.default_rng(12)
+    X = rng.standard_normal((60, 6))
+    X[:, 5] = X[:, 0] + X[:, 1]
+    Xc = X - X.mean(0)
+    S = Xc.T @ Xc / 60
+    primal = pcglasso(S, alpha=0.15, method="primal", max_iter=20000)
+    dual = pcglasso(S, alpha=0.15, method="dual", max_iter=20000)
+    assert primal.converged_ and dual.converged_
+    assert np.array_equal(dual.adjacency_, primal.adjacency_)
+    assert abs(dual.objective_ - primal.objective_) < 0.05
+    assert np.linalg.eigvalsh(dual.state_[0]).min() > 0.0

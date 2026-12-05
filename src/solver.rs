@@ -2,15 +2,19 @@
 //! Newton) and the `R` sub-problem (primal or dual coordinate descent) until
 //! the partial correlations and diagonal stop changing.
 //!
-//! Everything here operates on the sample *correlation* matrix `C`; the Python
-//! layer is responsible for `cov2cor` and the final rescaling to the original
-//! variable scale.
+//! Each `R` sub-problem is screened first: with `S' = D C D`, its solution is
+//! block diagonal over the connected components of `{|S'_ij| > alpha}` (the
+//! graphical-lasso screening rule; the unit-diagonal constraint is per block),
+//! so each component is solved on its own and isolated variables cost nothing.
+//!
+//! Everything here operates on the sample *correlation* matrix `C`; the caller
+//! does `cov2cor` and the final rescaling to the original variable scale.
 
 use numpy::ndarray::{Array1, Array2};
 
-use crate::common::{cholesky_logdet, full_objective};
+use crate::common::{cholesky, full_objective, inverse_from_chol, logdet_from_chol};
 use crate::d_update::d_update;
-use crate::r_dual::r_update_dual;
+use crate::r_dual::{initial_beta, r_update_dual};
 use crate::r_primal::r_update_primal;
 
 #[derive(Clone, Copy)]
@@ -30,6 +34,10 @@ pub struct SolveResult {
 
 const MAX_D_ITER: usize = 100;
 const MAX_R_SWEEPS: usize = 100;
+
+fn all_finite(m: &Array2<f64>) -> bool {
+    m.iter().all(|x| x.is_finite())
+}
 
 fn offdiag_l1(m: &Array2<f64>) -> f64 {
     let p = m.nrows();
@@ -57,6 +65,158 @@ fn offdiag_l1_change(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
     s
 }
 
+/// Connected components of `{|S'_ij| > alpha}` with `S' = D C D`; indices
+/// ascending within each component, components ordered by smallest index.
+fn components(c_mat: &Array2<f64>, d: &Array1<f64>, alpha: f64) -> Vec<Vec<usize>> {
+    let p = d.len();
+    let mut seen = vec![false; p];
+    let mut comps = Vec::new();
+    let mut stack = Vec::new();
+    for start in 0..p {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        stack.push(start);
+        let mut comp = Vec::new();
+        while let Some(i) = stack.pop() {
+            comp.push(i);
+            for j in 0..p {
+                if !seen[j] && (d[i] * c_mat[[i, j]] * d[j]).abs() > alpha {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        comp.sort_unstable();
+        comps.push(comp);
+    }
+    comps
+}
+
+fn gather(m: &Array2<f64>, idx: &[usize]) -> Array2<f64> {
+    Array2::from_shape_fn((idx.len(), idx.len()), |(a, b)| m[[idx[a], idx[b]]])
+}
+
+fn scatter(m: &mut Array2<f64>, block: &Array2<f64>, idx: &[usize]) {
+    for (a, &i) in idx.iter().enumerate() {
+        for (b, &j) in idx.iter().enumerate() {
+            m[[i, j]] = block[[a, b]];
+        }
+    }
+}
+
+/// One `R` step on a (sub)problem. The dual only guarantees a PD `R` at its
+/// exact optimum; an inexact step on an ill-conditioned problem can leave `R`
+/// indefinite, which makes the next D-update unbounded. Such a step is redone
+/// with the primal update (which keeps `R` PD) from the incoming `R`, and the
+/// dual's state is re-seeded from the result. Returns `false` only if the
+/// incoming `R` itself is not PD.
+#[allow(clippy::too_many_arguments)]
+fn r_step(
+    method: Method,
+    r: &mut Array2<f64>,
+    w: &mut Array2<f64>,
+    beta: &mut Array2<f64>,
+    c: &Array2<f64>,
+    d: &Array1<f64>,
+    alpha: f64,
+    tol: f64,
+) -> bool {
+    match method {
+        Method::Primal => r_update_primal(r, w, c, d, alpha, tol, MAX_R_SWEEPS),
+        Method::Dual => {
+            let r_in = r.clone();
+            r_update_dual(r, beta, w, c, d, alpha, tol, MAX_R_SWEEPS);
+            if cholesky(r).is_none() {
+                let Some(l) = cholesky(&r_in) else {
+                    return false;
+                };
+                r.assign(&r_in);
+                *w = inverse_from_chol(&l, r.nrows());
+                r_update_primal(r, w, c, d, alpha, tol, MAX_R_SWEEPS);
+                // The dual reads W's rows as its columns: undo the primal's
+                // rank-update drift from exact symmetry.
+                *w = (&*w + &w.t()) * 0.5;
+                *beta = initial_beta(r);
+            }
+        }
+    }
+    true
+}
+
+/// The `R` step over the screening components (`comps.len() > 1`).
+#[allow(clippy::too_many_arguments)]
+fn r_step_blocks(
+    comps: &[Vec<usize>],
+    method: Method,
+    r_mat: &mut Array2<f64>,
+    w_mat: &mut Array2<f64>,
+    beta: &mut Array2<f64>,
+    c_mat: &Array2<f64>,
+    d: &Array1<f64>,
+    alpha: f64,
+    tol: f64,
+) -> bool {
+    let p = r_mat.nrows();
+    let dual = matches!(method, Method::Dual);
+    let mut label = vec![0usize; p];
+    for (id, comp) in comps.iter().enumerate() {
+        for &i in comp {
+            label[i] = id;
+        }
+    }
+
+    // Cross-block entries are zero at the optimum (and W = 0 there is
+    // dual-feasible since |S'_ij| <= alpha). If R had any nonzero, the W and
+    // beta sub-blocks no longer match R's diagonal blocks: rebuild them.
+    let mut stale = false;
+    for i in 0..p {
+        for j in 0..p {
+            if label[i] != label[j] {
+                stale |= r_mat[[i, j]] != 0.0;
+                r_mat[[i, j]] = 0.0;
+                w_mat[[i, j]] = 0.0;
+                if dual {
+                    beta[[i, j]] = 0.0;
+                }
+            }
+        }
+    }
+
+    for comp in comps {
+        if comp.len() == 1 {
+            // Isolated variable: R row is e_i, so W row is e_i too.
+            w_mat[[comp[0], comp[0]]] = 1.0;
+            continue;
+        }
+        let mut r_b = gather(r_mat, comp);
+        let c_b = gather(c_mat, comp);
+        let d_b: Array1<f64> = comp.iter().map(|&i| d[i]).collect();
+        let (mut w_b, mut beta_b) = if stale {
+            let Some(l) = cholesky(&r_b) else {
+                return false;
+            };
+            let w_b = inverse_from_chol(&l, comp.len());
+            let beta_b = if dual { initial_beta(&r_b) } else { Array2::zeros((0, 0)) };
+            (w_b, beta_b)
+        } else {
+            let beta_b = if dual { gather(beta, comp) } else { Array2::zeros((0, 0)) };
+            (gather(w_mat, comp), beta_b)
+        };
+
+        if !r_step(method, &mut r_b, &mut w_b, &mut beta_b, &c_b, &d_b, alpha, tol) {
+            return false;
+        }
+        scatter(r_mat, &r_b, comp);
+        scatter(w_mat, &w_b, comp);
+        if dual {
+            scatter(beta, &beta_b, comp);
+        }
+    }
+    true
+}
+
 /// Solve PCGLASSO on the correlation matrix `c_mat`.
 ///
 /// * `alpha`  - L1 penalty on the off-diagonal partial correlations.
@@ -79,6 +239,12 @@ pub fn solve(
         _ => (Array2::eye(p), Array2::eye(p), Array1::ones(p)),
     };
 
+    // The dual's coefficients persist across outer iterations (see r_dual.rs).
+    let mut beta = match method {
+        Method::Dual => initial_beta(&r_mat),
+        Method::Primal => Array2::zeros((0, 0)),
+    };
+
     let mut converged = false;
     let mut n_iter = 0;
 
@@ -90,15 +256,24 @@ pub fn solve(
         // Annealed inner tolerance (loose early, tightening with the outer loop).
         let inner_tol = (1e-3 * 0.9_f64.powi(it as i32)).max(0.1 * tol);
 
-        // D given R, then R given D.
+        // D given R, then R given D (screened into independent blocks).
         d_update(&mut d, &r_mat, &c_mat, c_diag, inner_tol, MAX_D_ITER);
-        match method {
-            Method::Primal => {
-                r_update_primal(&mut r_mat, &mut w_mat, &c_mat, &d, alpha, inner_tol, MAX_R_SWEEPS)
-            }
-            Method::Dual => {
-                r_update_dual(&mut r_mat, &mut w_mat, &c_mat, &d, alpha, inner_tol, MAX_R_SWEEPS)
-            }
+        let comps = components(&c_mat, &d, alpha);
+        let ok = if comps.len() == 1 {
+            r_step(method, &mut r_mat, &mut w_mat, &mut beta, &c_mat, &d, alpha, inner_tol)
+        } else {
+            r_step_blocks(
+                &comps, method, &mut r_mat, &mut w_mat, &mut beta, &c_mat, &d, alpha, inner_tol,
+            )
+        };
+
+        // Never iterate on (or report convergence from) a non-PD start or
+        // non-finite values, e.g. after an overflow: return the last good
+        // iterate instead.
+        if !(ok && all_finite(&r_mat) && all_finite(&w_mat) && d.iter().all(|x| x.is_finite())) {
+            r_mat = r_old;
+            d = d_old;
+            break;
         }
 
         // Outer convergence: relative L1 change of off-diagonal R plus d.
@@ -116,8 +291,17 @@ pub fn solve(
         }
     }
 
-    let logdet_r = cholesky_logdet(&r_mat).unwrap_or(f64::NAN);
-    let objective = full_objective(&r_mat, &d, &c_mat, alpha, c_diag, logdet_r);
+    // One Cholesky of R gives the log-det for the objective and an exact
+    // W = R^{-1}: the dual only keeps W approximately, and the primal's rank
+    // updates drift, while warm starts and covariance_ need the true inverse.
+    // If R is not numerically PD, keep the solver's W and report NaN.
+    let objective = match cholesky(&r_mat) {
+        Some(l) => {
+            w_mat = inverse_from_chol(&l, p);
+            full_objective(&r_mat, &d, &c_mat, alpha, c_diag, logdet_from_chol(&l, p))
+        }
+        None => f64::NAN,
+    };
 
     SolveResult {
         r: r_mat,

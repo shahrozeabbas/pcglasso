@@ -49,7 +49,7 @@ def test_map_parity_vs_estimator(method):
             tol=1e-5,
         ).fit(X[:, subset])
 
-        assert res.covariance_ is None
+        assert np.allclose(res.covariance_, ref.covariance_, atol=1e-4)
         assert np.allclose(
             res.partial_correlation_,
             ref.partial_correlation_,
@@ -76,29 +76,33 @@ def test_map_thread_invariance():
 
 
 def test_map_singleton_subset():
+    """A one-variable subset is solved exactly: precision = c / var."""
     X = _make_data(50, 5, seed=5)
+    var = X[:, 2].var()
     res = pcglasso_map(X, [[2]], alpha=0.1, n_jobs=1)
-    assert len(res) == 1
     assert res[0].precision_.shape == (1, 1)
-    assert res[0].converged_ is False
+    assert res[0].converged_
+    assert np.isclose(res[0].precision_[0, 0], 1.0 / var)
+    half = pcglasso_map(X, [[2]], alpha=0.1, c=0.5, n_jobs=1)[0]
+    assert half.c_ == 0.5
+    assert np.isclose(half.precision_[0, 0], 0.5 / var)
 
 
-def test_map_zero_variance_column():
+def test_map_zero_variance_column_raises():
     X = _make_data(40, 4, seed=6)
     X[:, 1] = 3.0
-    res = pcglasso_map(X, [[0, 1, 2]], alpha=0.1, n_jobs=1)
-    assert len(res) == 1
-    assert res[0].converged_ is False
+    with pytest.raises(ValueError, match=r"index_sets\[1\].*column 1"):
+        pcglasso_map(X, [[0, 2], [0, 1, 2]], alpha=0.1, n_jobs=1)
 
 
 def test_map_rank_deficient_subset():
-    """Arithmetic-c branch: n_samples < p_sub."""
+    """n_samples < p_sub: centred rank n-1 = 7, so k = 3 and c = 0.9 * 0.7."""
     n_samples, n_features = 8, 12
     X = _make_data(n_samples, n_features, seed=7)
     subset = np.arange(10)
     res = pcglasso_map(X, [subset], alpha=0.15, n_jobs=1, max_iter=1000)
     assert len(res) == 1
-    assert res[0].c_ < 1.0
+    assert np.isclose(res[0].c_, 0.9 * (1 - 3 / 10))
     assert res[0].precision_.shape == (10, 10)
     assert np.all(np.isfinite(res[0].precision_))
 
@@ -112,3 +116,20 @@ def test_map_invalid_index_raises():
     X = _make_data(20, 5, seed=9)
     with pytest.raises(ValueError):
         pcglasso_map(X, [[0, 99]], alpha=0.1)
+
+
+def test_map_empty_subset_raises():
+    X = _make_data(20, 5, seed=10)
+    with pytest.raises(ValueError):
+        pcglasso_map(X, [[0, 1], []], alpha=0.1)
+
+
+def test_map_collinear_subset_matches_estimator():
+    """Map and estimator use the same rank rule, including collinear columns."""
+    X = _make_data(60, 6, seed=12)
+    X[:, 5] = X[:, 0] + X[:, 1]  # exact collinearity with n > p
+    mapped = pcglasso_map(X, [np.arange(6)], alpha=0.15, max_iter=5000, n_jobs=1)[0]
+    ref = PCGLasso(alpha=0.15, max_iter=5000).fit(X)
+    assert np.isclose(mapped.c_, 0.9 * (1 - 1 / 6))
+    assert mapped.c_ == ref.c_
+    assert np.allclose(mapped.precision_, ref.precision_, atol=1e-8)

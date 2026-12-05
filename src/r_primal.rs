@@ -88,9 +88,8 @@ fn update_column(
                 r[j] = r_new;
                 // Update c0 with the *old* B_j, then update B (Algorithm 2).
                 c0 += 2.0 * delta * b[j] + delta * delta * a;
-                for k in 0..m {
-                    b[k] += delta * q[[k, j]];
-                }
+                // B += delta * Q[:, j]; Q is symmetric, so use the contiguous row.
+                b.scaled_add(delta, &q.row(j));
             }
         }
         let obj_new = column_objective(c0, s, r, lam);
@@ -139,11 +138,11 @@ pub fn r_update_primal(
             // bounds-check-free, vectorisable slice operation.
             for jr in 0..m {
                 let fj = if jr < i { jr } else { jr + 1 };
-                s[jr] = d[fj] * c_mat[[fj, i]] * di;
-                r[jr] = r_mat[[fj, i]];
+                s[jr] = d[fj] * c_mat[[i, fj]] * di;
+                r[jr] = r_mat[[i, fj]];
 
                 // factor = W_{fj,i} / W_ii, hoisted out of the inner loop.
-                let factor = w_mat[[fj, i]] / w_ii;
+                let factor = w_mat[[i, fj]] / w_ii;
                 if i > 0 {
                     Zip::from(q.slice_mut(s![jr, 0..i]))
                         .and(w_mat.slice(s![fj, 0..i]))
@@ -163,7 +162,7 @@ pub fn r_update_primal(
             // Track change and write the new column back into R (symmetric).
             for jr in 0..m {
                 let fj = if jr < i { jr } else { jr + 1 };
-                let diff = (r[jr] - r_mat[[fj, i]]).abs();
+                let diff = (r[jr] - r_mat[[i, fj]]).abs();
                 if diff > max_change {
                     max_change = diff;
                 }
@@ -175,16 +174,26 @@ pub fn r_update_primal(
             //   schur  = 1 - r^T Q r,   W_ii = 1/schur,
             //   W_{-i,i} = -W_ii * (Q r),
             //   W_{-i,-i} = Q + W_ii * (Q r)(Q r)^T.
+            // Row fj of W (minus column i) is written as the same two
+            // contiguous segments the Q-build uses.
             let schur = (1.0 - c0).max(1e-12);
             let w_ii_new = 1.0 / schur;
             for jr in 0..m {
                 let fj = if jr < i { jr } else { jr + 1 };
-                let off = -w_ii_new * b_vec[jr];
-                w_mat[[fj, i]] = off;
-                w_mat[[i, fj]] = off;
-                for kr in 0..m {
-                    let fk = if kr < i { kr } else { kr + 1 };
-                    w_mat[[fj, fk]] = q[[jr, kr]] + w_ii_new * b_vec[jr] * b_vec[kr];
+                let scale = w_ii_new * b_vec[jr];
+                w_mat[[fj, i]] = -scale;
+                w_mat[[i, fj]] = -scale;
+                if i > 0 {
+                    Zip::from(w_mat.slice_mut(s![fj, 0..i]))
+                        .and(q.slice(s![jr, 0..i]))
+                        .and(b_vec.slice(s![0..i]))
+                        .for_each(|w, &qv, &bk| *w = qv + scale * bk);
+                }
+                if i < p - 1 {
+                    Zip::from(w_mat.slice_mut(s![fj, i + 1..p]))
+                        .and(q.slice(s![jr, i..m]))
+                        .and(b_vec.slice(s![i..m]))
+                        .for_each(|w, &qv, &bk| *w = qv + scale * bk);
                 }
             }
             w_mat[[i, i]] = w_ii_new;

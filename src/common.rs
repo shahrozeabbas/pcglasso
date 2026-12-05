@@ -1,5 +1,5 @@
-//! Shared helpers: soft-thresholding, Cholesky log-determinant, and the
-//! full PCGLASSO objective.
+//! Shared helpers: soft-thresholding, Cholesky log-determinant and inverse,
+//! and the full PCGLASSO objective.
 
 use numpy::ndarray::{Array1, Array2};
 
@@ -15,10 +15,10 @@ pub fn soft_threshold(x: f64, lam: f64) -> f64 {
     }
 }
 
-/// Log-determinant of a symmetric positive-definite matrix via a hand-rolled
-/// Cholesky factorisation (no LAPACK dependency). Returns `None` if `m` is not
-/// numerically positive definite.
-pub fn cholesky_logdet(m: &Array2<f64>) -> Option<f64> {
+/// Hand-rolled Cholesky factorisation `m = L L^T` (no LAPACK dependency).
+/// Returns the lower factor `L` row-major (`L[i * p + j]`), or `None` if `m`
+/// is not numerically positive definite. Reads only the lower triangle.
+pub fn cholesky(m: &Array2<f64>) -> Option<Vec<f64>> {
     let p = m.nrows();
     let mut l = vec![0.0f64; p * p];
     for i in 0..p {
@@ -37,11 +37,84 @@ pub fn cholesky_logdet(m: &Array2<f64>) -> Option<f64> {
             }
         }
     }
-    let mut logdet = 0.0;
-    for i in 0..p {
-        logdet += 2.0 * l[i * p + i].ln();
+    Some(l)
+}
+
+/// Numerical rank of a symmetric positive-semidefinite matrix by Cholesky with
+/// diagonal pivoting: always eliminate the largest remaining pivot, and stop
+/// once every remaining pivot is below `tol`. Returns `None` if the matrix is
+/// detectably indefinite, i.e. the remaining Schur complement is not ~0 (a PSD
+/// matrix has `|a_il| <= sqrt(a_ii a_ll) < tol` there).
+pub fn psd_rank(m: &Array2<f64>, tol: f64) -> Option<usize> {
+    let p = m.nrows();
+    let mut a = m.to_owned();
+    let mut active: Vec<usize> = (0..p).collect();
+    let mut col = vec![0.0f64; p];
+    while !active.is_empty() {
+        let (pos, j) = active
+            .iter()
+            .enumerate()
+            .max_by(|x, y| a[[*x.1, *x.1]].total_cmp(&a[[*y.1, *y.1]]))
+            .map(|(pos, &j)| (pos, j))
+            .unwrap();
+        let piv = a[[j, j]];
+        if piv < tol {
+            for &i in &active {
+                for &l in &active {
+                    if a[[i, l]].abs() > tol {
+                        return None;
+                    }
+                }
+            }
+            break;
+        }
+        active.swap_remove(pos);
+        let s = piv.sqrt();
+        for &i in &active {
+            col[i] = a[[i, j]] / s;
+        }
+        for &i in &active {
+            let ci = col[i];
+            for &l in &active {
+                a[[i, l]] -= ci * col[l];
+            }
+        }
     }
-    Some(logdet)
+    Some(p - active.len())
+}
+
+/// `log det m` from its Cholesky factor.
+pub fn logdet_from_chol(l: &[f64], p: usize) -> f64 {
+    (0..p).map(|i| 2.0 * l[i * p + i].ln()).sum()
+}
+
+/// `m^{-1} = L^{-T} L^{-1}` from its Cholesky factor; exactly symmetric.
+pub fn inverse_from_chol(l: &[f64], p: usize) -> Array2<f64> {
+    // Lower-triangular L^{-1} by forward substitution, row-major.
+    let mut li = vec![0.0f64; p * p];
+    for j in 0..p {
+        li[j * p + j] = 1.0 / l[j * p + j];
+        for i in j + 1..p {
+            let mut sum = 0.0;
+            for k in j..i {
+                sum += l[i * p + k] * li[k * p + j];
+            }
+            li[i * p + j] = -sum / l[i * p + i];
+        }
+    }
+    // (L^{-T} L^{-1})_{ij} = sum_{k >= max(i, j)} L^{-1}_{ki} L^{-1}_{kj}.
+    let mut inv = Array2::<f64>::zeros((p, p));
+    for i in 0..p {
+        for j in 0..=i {
+            let mut sum = 0.0;
+            for k in i..p {
+                sum += li[k * p + i] * li[k * p + j];
+            }
+            inv[[i, j]] = sum;
+            inv[[j, i]] = sum;
+        }
+    }
+    inv
 }
 
 /// Full PCGLASSO objective on the correlation scale:

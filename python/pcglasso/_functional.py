@@ -1,36 +1,27 @@
 """Functional API: ``pcglasso(S, alpha, ...)`` mirroring the R package's
-entry point, for callers that already have a covariance matrix."""
+entry point, for callers that already have a covariance matrix, and
+``pcglasso_map`` for many column subsets of one data matrix."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional
+import warnings
 
 import numpy as np
 
 from . import _core
-from ._base import _assemble_result, _pack_index_sets, _resolve_n_threads, solve_precision
+from ._base import (
+    _C_TOO_LARGE,
+    ConvergenceWarning,
+    PCGLassoResult,
+    _check_init_name,
+    _check_params,
+    _pack_index_sets,
+    _resolve_n_threads,
+    _to_result,
+    solve_precision,
+)
 
-
-@dataclass
-class PCGLassoResult:
-    """Result of a single :func:`pcglasso` or :func:`pcglasso_map` call.
-
-    Attributes use the sklearn trailing-underscore convention. ``state_`` is the
-    correlation-scale ``(R, W, d)`` warm-start triple; pass it back as ``init``
-    for a subsequent, similar fit. ``covariance_`` may be ``None`` when the
-    inverse was skipped (``pcglasso_map``).
-    """
-
-    precision_: np.ndarray
-    partial_correlation_: np.ndarray
-    adjacency_: np.ndarray
-    covariance_: Optional[np.ndarray]
-    objective_: float
-    n_iter_: int
-    converged_: bool
-    c_: float
-    state_: tuple
+__all__ = ["PCGLassoResult", "pcglasso", "pcglasso_map"]
 
 
 def pcglasso(
@@ -38,10 +29,10 @@ def pcglasso(
     alpha,
     c=None,
     *,
-    method="primal",
+    method="dual",
     max_iter=1000,
     tol=1e-4,
-    init=None,
+    init="identity",
 ):
     """Compute the PCGLASSO precision-matrix estimate from a covariance matrix.
 
@@ -55,20 +46,25 @@ def pcglasso(
     c : float, optional
         Diagonal parameter. Defaults to ``1`` if ``S`` is positive definite,
         else ``0.9 * (1 - k/p)`` for a rank-``(p-k)`` matrix.
-    method : {"primal", "dual"}, default "primal"
+    method : {"dual", "primal"}, default "dual"
         Coordinate-descent variant.
     max_iter : int, default 1000
-        Maximum number of outer (biconvex) iterations.
+        Maximum number of outer (biconvex) iterations. A
+        :class:`ConvergenceWarning` is issued if it is reached.
     tol : float, default 1e-4
         Outer convergence tolerance.
-    init : tuple, optional
-        A ``state_`` triple from a previous result, used as a warm start.
+    init : {"identity", "inverse"} or tuple, default "identity"
+        Starting point. ``"identity"`` starts from the empty graph;
+        ``"inverse"`` from the partial correlations of the (inverse) sample
+        correlation matrix, as the R package does; a ``state_`` triple from a
+        previous result warm-starts from that solution (shapes must match).
+        ``None`` is the same as ``"identity"``.
 
     Returns
     -------
     PCGLassoResult
     """
-    res = solve_precision(
+    return solve_precision(
         S,
         alpha,
         c=c,
@@ -76,17 +72,6 @@ def pcglasso(
         max_iter=max_iter,
         tol=tol,
         init=init,
-    )
-    return PCGLassoResult(
-        precision_=res["precision"],
-        partial_correlation_=res["partial_correlation"],
-        adjacency_=res["adjacency"],
-        covariance_=res["covariance"],
-        objective_=res["objective"],
-        n_iter_=res["n_iter"],
-        converged_=res["converged"],
-        c_=res["c"],
-        state_=res["state"],
     )
 
 
@@ -96,30 +81,37 @@ def pcglasso_map(
     alpha,
     c=None,
     *,
-    method="primal",
+    method="dual",
     max_iter=1000,
     tol=1e-4,
+    init="identity",
     n_jobs=-1,
 ):
     """Run PCGLASSO on many column subsets of a data matrix in parallel.
+
+    Each subset is fitted exactly as ``PCGLasso(...).fit(X[:, subset])`` would
+    fit it, but all fits run in the Rust core without returning to Python.
 
     Parameters
     ----------
     X : (n_samples, n_features) array_like
         Data matrix; each subset selects feature columns.
     index_sets : sequence of array_like
-        Integer column indices per sub-problem (overlap and varying sizes OK).
+        Non-empty integer column indices per sub-problem (overlap and
+        varying sizes OK).
     alpha : float
         L1 penalty on off-diagonal partial correlations.
     c : float, optional
-        Diagonal parameter. ``None`` selects the arithmetic rank default
-        (structural ``k = max(0, p - (n - 1))``) instead of an eigenvalue count.
-    method : {"primal", "dual"}, default "primal"
+        Diagonal parameter. ``None`` selects the same data-dependent default
+        as :func:`pcglasso`, per subset.
+    method : {"dual", "primal"}, default "dual"
         Coordinate-descent variant.
     max_iter : int, default 1000
         Maximum number of outer iterations per subset.
     tol : float, default 1e-4
         Outer convergence tolerance.
+    init : {"identity", "inverse"}, default "identity"
+        Starting point for every subset (see :func:`pcglasso`).
     n_jobs : int, default -1
         Parallel worker count. ``-1`` uses all available cores,
         ``-2`` all but one, ``1`` serial.
@@ -127,18 +119,16 @@ def pcglasso_map(
     Returns
     -------
     list of PCGLassoResult
-        One result per ``index_sets`` entry. ``covariance_`` is ``None``
-        (the model-implied covariance inverse is skipped for speed).
+        One result per ``index_sets`` entry.
+
+    Raises
+    ------
+    ValueError
+        If a subset is empty, out of range, or contains a zero-variance
+        column.
     """
-    if alpha is None:
-        raise ValueError("alpha (the L1 penalty) must be provided")
-    alpha = float(alpha)
-    if alpha < 0.0:
-        raise ValueError("alpha must be non-negative")
-    if method not in ("primal", "dual"):
-        raise ValueError("method must be 'primal' or 'dual'")
-    if c is not None and float(c) <= 0.0:
-        raise ValueError("c must be positive")
+    alpha, c_opt = _check_params(alpha, c, method)
+    _check_init_name(init)
 
     x = np.ascontiguousarray(X, dtype=np.float64)
     if x.ndim != 2:
@@ -154,51 +144,39 @@ def pcglasso_map(
     for subset in index_sets:
         cols = np.asarray(subset, dtype=np.int64).ravel()
         if cols.size == 0:
-            continue
+            raise ValueError("index_sets entries must be non-empty")
         if cols.min() < 0 or cols.max() >= n_features:
             raise ValueError("index_sets entries must be valid column indices")
 
     indptr, indices = _pack_index_sets(index_sets)
-    n_threads = _resolve_n_threads(n_jobs)
-    c_opt = None if c is None else float(c)
-
-    raw = _core.pcglasso_solve_map(
+    raw = _core.pcglasso_fit_map(
         x,
         indptr,
         indices,
         alpha,
         c_opt,
         method,
+        init,
         int(max_iter),
         float(tol),
-        n_threads,
+        _resolve_n_threads(n_jobs),
     )
 
     results = []
+    n_too_large = 0
     for item in raw:
-        R, dvec, sd, W, n_iter, converged, objective, c_val = item
-        assembled = _assemble_result(
-            R,
-            dvec,
-            sd,
-            objective=objective,
-            n_iter=n_iter,
-            converged=converged,
-            c_val=c_val,
-            W=W,
-            compute_covariance=False,
-        )
-        results.append(
-            PCGLassoResult(
-                precision_=assembled["precision"],
-                partial_correlation_=assembled["partial_correlation"],
-                adjacency_=assembled["adjacency"],
-                covariance_=assembled["covariance"],
-                objective_=assembled["objective"],
-                n_iter_=assembled["n_iter"],
-                converged_=assembled["converged"],
-                c_=assembled["c"],
-                state_=assembled["state"],
-            )
+        res, c_too_large = _to_result(item)
+        n_too_large += c_too_large
+        results.append(res)
+
+    n_unconverged = sum(not r.converged_ for r in results)
+    if n_too_large:
+        warnings.warn(f"{n_too_large} subset(s): {_C_TOO_LARGE}", stacklevel=2)
+    if n_unconverged:
+        warnings.warn(
+            f"{n_unconverged} of {len(results)} subsets did not converge within "
+            f"max_iter={max_iter} iterations (tol={tol}); increase max_iter or tol.",
+            ConvergenceWarning,
+            stacklevel=2,
         )
     return results

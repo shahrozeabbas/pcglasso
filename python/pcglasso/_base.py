@@ -1,80 +1,84 @@
-"""Shared plumbing: covariance -> correlation, parameter defaults, the call
-into the Rust core, and rescaling back to the original variable scale.
+"""Shared plumbing: parameter checks, the result type, warnings, and the call
+into the Rust core.
 
-All of the linear algebra that benefits from LAPACK (eigenvalues for the
-positive-(semi)definite check, the final ``np.linalg.inv``) lives here on the
-NumPy side; the Rust core is pure-Rust and works only on the correlation
-matrix.
+The whole fit (cov2cor, numerical rank and the default ``c``, the starting
+point, the solve, and the results on the original variable scale) runs in the
+pure-Rust core with the GIL released; this module only validates arguments and
+packages what comes back.
 """
 
 from __future__ import annotations
 
 import os
 import warnings
+from dataclasses import dataclass
 
 import numpy as np
 
 from . import _core
 
-# Eigenvalues below this are treated as zero when detecting rank deficiency.
-_PD_TOL = 1e-8
+_INITS = ("identity", "inverse")
 
 
-def _symmetrize_r(R):
-    R = np.asarray(R, dtype=np.float64)
-    R = (R + R.T) * 0.5
-    np.fill_diagonal(R, 1.0)
-    return R
+class ConvergenceWarning(UserWarning):
+    """The solver stopped at ``max_iter`` before reaching ``tol``."""
 
 
-def _assemble_result(
-    R,
-    dvec,
-    sd,
-    *,
-    objective,
-    n_iter,
-    converged,
-    c_val,
-    W,
-    compute_covariance=True,
-):
-    """Build precision / partial-correlation / adjacency from solver outputs."""
-    R = _symmetrize_r(R)
-    sd = np.asarray(sd, dtype=np.float64)
-    dvec = np.asarray(dvec, dtype=np.float64)
-    W = np.asarray(W, dtype=np.float64)
+@dataclass
+class PCGLassoResult:
+    """Result of a single :func:`pcglasso` or :func:`pcglasso_map` fit.
 
-    g = dvec / sd
-    precision = R * np.outer(g, g)
-    precision = (precision + precision.T) * 0.5
+    Attributes use the sklearn trailing-underscore convention. ``state_`` is the
+    correlation-scale ``(R, W, d)`` warm-start triple; pass it back as ``init``
+    for a subsequent, similar fit. ``objective_`` is the penalised objective on
+    the correlation scale (the scale the solver works on), so it is comparable
+    across fits of the same data but not to an objective computed on the
+    original covariance.
+    """
 
-    partial_correlation = -R.copy()
-    np.fill_diagonal(partial_correlation, 1.0)
+    precision_: np.ndarray
+    partial_correlation_: np.ndarray
+    adjacency_: np.ndarray
+    covariance_: np.ndarray
+    objective_: float
+    n_iter_: int
+    converged_: bool
+    c_: float
+    state_: tuple
 
-    adjacency = R != 0.0
-    np.fill_diagonal(adjacency, False)
 
-    covariance = None
-    if compute_covariance:
-        covariance = np.linalg.inv(precision)
-        covariance = (covariance + covariance.T) * 0.5
+def _check_params(alpha, c, method):
+    """Validate the shared solver parameters; return ``(alpha, c_opt)``."""
+    if alpha is None:
+        raise ValueError("alpha (the L1 penalty) must be provided")
+    alpha = float(alpha)
+    if alpha < 0.0:
+        raise ValueError("alpha must be non-negative")
+    if method not in ("primal", "dual"):
+        raise ValueError("method must be 'primal' or 'dual'")
+    if c is None:
+        return alpha, None
+    c = float(c)
+    if c <= 0.0:
+        raise ValueError("c must be positive")
+    return alpha, c
 
-    return {
-        "precision": precision,
-        "partial_correlation": partial_correlation,
-        "adjacency": adjacency,
-        "covariance": covariance,
-        "n_iter": int(n_iter),
-        "converged": bool(converged),
-        "objective": float(objective),
-        "c": float(c_val),
-        "state": (
-            np.ascontiguousarray(R),
-            np.ascontiguousarray(W),
-            np.ascontiguousarray(dvec),
-        ),
-    }
+
+def _check_init_name(init):
+    if not (isinstance(init, str) and init in _INITS):
+        raise ValueError("init must be 'identity' or 'inverse'")
+
+
+_C_TOO_LARGE = (
+    "c is too large for a rank-deficient covariance; "
+    "the PCGLASSO solution may not exist."
+)
+
+
+def _to_result(raw):
+    """Split a Rust fit dict into ``(PCGLassoResult, c_too_large)``."""
+    c_too_large = raw.pop("c_too_large")
+    return PCGLassoResult(**raw), c_too_large
 
 
 def _resolve_n_threads(n_jobs):
@@ -106,115 +110,60 @@ def _pack_index_sets(index_sets):
     )
 
 
-def _validate_covariance(S):
-    S = np.asarray(S, dtype=np.float64)
-    if S.ndim != 2 or S.shape[0] != S.shape[1]:
-        raise ValueError("S must be a square 2D matrix")
-    if not np.all(np.isfinite(S)):
-        raise ValueError("S must contain only finite values")
-    if not np.allclose(S, S.T, atol=1e-8, rtol=0.0):
-        raise ValueError("S must be symmetric")
-    return S
-
-
-def _resolve_c(corr, c, p):
-    """Resolve the diagonal parameter ``c`` and count near-zero eigenvalues.
-
-    Mirrors the R package: for a positive-definite correlation matrix the
-    default is ``c = 1``; for a rank-deficient (n < p) one it is
-    ``0.9 * (1 - k/p)`` where ``k`` is the number of zero eigenvalues.
-    """
-    evals = np.linalg.eigvalsh(corr)
-    if evals.min() < -_PD_TOL:
-        raise ValueError("S is not positive semidefinite")
-    k = int(np.sum(evals < _PD_TOL))
-
-    if c is None:
-        c_val = 1.0 if k == 0 else 0.9 * (1.0 - k / p)
-    else:
-        c_val = float(c)
-        if c_val <= 0.0:
-            raise ValueError("c must be positive")
-        if k > 0 and c_val >= 1.0 - k / p:
-            warnings.warn(
-                "c is too large for a rank-deficient covariance; "
-                "the PCGLASSO solution may not exist.",
-                stacklevel=3,
-            )
-    return c_val, k
-
-
 def solve_precision(
     S,
     alpha,
     c=None,
-    method="primal",
+    method="dual",
     max_iter=1000,
     tol=1e-4,
-    init=None,
+    init="identity",
 ):
-    """Run PCGLASSO on a covariance matrix ``S`` and return a results dict.
+    """Run PCGLASSO on a covariance matrix ``S``; return a :class:`PCGLassoResult`.
 
-    The returned ``state`` is the correlation-scale ``(R, W, d)`` warm-start
-    triple; it is scale-invariant and can be fed back in via ``init`` for a
-    subsequent, similar problem.
+    ``init`` is ``"identity"`` (``R = I``), ``"inverse"`` (the R package's
+    ``cov2cor(C^{-1})`` start), ``None`` (same as ``"identity"``) or a
+    ``state_`` triple from a previous result.
     """
-    if alpha is None:
-        raise ValueError("alpha (the L1 penalty) must be provided")
-    alpha = float(alpha)
-    if alpha < 0.0:
-        raise ValueError("alpha must be non-negative")
-    if method not in ("primal", "dual"):
-        raise ValueError("method must be 'primal' or 'dual'")
+    alpha, c_opt = _check_params(alpha, c, method)
 
-    S = _validate_covariance(S)
+    S = np.ascontiguousarray(S, dtype=np.float64)
+    if S.ndim != 2 or S.shape[0] != S.shape[1]:
+        raise ValueError("S must be a square 2D matrix")
     p = S.shape[0]
 
-    sd = np.sqrt(np.diag(S))
-    if np.any(sd <= 0.0):
-        raise ValueError("S must have strictly positive diagonal entries")
+    warm = (None, None, None)
+    if init is None:
+        init = "identity"
+    elif not isinstance(init, str):
+        try:
+            warm = tuple(np.ascontiguousarray(a, dtype=np.float64) for a in init)
+            R0, W0, d0 = warm
+        except (TypeError, ValueError):
+            raise ValueError(
+                "init must be 'identity', 'inverse', or a state_ triple"
+            ) from None
+        if R0.shape != (p, p) or W0.shape != (p, p) or d0.shape != (p,):
+            raise ValueError(
+                f"init state shapes {R0.shape}, {W0.shape}, {d0.shape} do not "
+                f"match a problem with p={p}"
+            )
+        init = "identity"
+    _check_init_name(init)
 
-    # Correlation matrix C = D_s^{-1} S D_s^{-1}; symmetrise to kill round-off.
-    corr = S / np.outer(sd, sd)
-    corr = np.ascontiguousarray((corr + corr.T) * 0.5)
-    np.fill_diagonal(corr, 1.0)
-
-    c_val, k = _resolve_c(corr, c, p)
-
-    warm_r = warm_w = warm_d = None
-    if init is not None:
-        cand_r, cand_w, cand_d = init
-        cand_r = np.ascontiguousarray(cand_r, dtype=np.float64)
-        cand_w = np.ascontiguousarray(cand_w, dtype=np.float64)
-        cand_d = np.ascontiguousarray(cand_d, dtype=np.float64)
-        if cand_r.shape == (p, p) and cand_w.shape == (p, p) and cand_d.shape == (p,):
-            warm_r, warm_w, warm_d = cand_r, cand_w, cand_d
-
-    R, dvec, W, n_iter, converged, objective = _core.pcglasso_solve(
-        corr,
-        alpha,
-        c_val,
-        method,
-        int(max_iter),
-        float(tol),
-        warm_r,
-        warm_w,
-        warm_d,
+    raw = _core.pcglasso_fit(
+        S, alpha, c_opt, method, init, int(max_iter), float(tol), *warm
     )
+    res, c_too_large = _to_result(raw)
 
-    assembled = _assemble_result(
-        R,
-        dvec,
-        sd,
-        objective=objective,
-        n_iter=n_iter,
-        converged=converged,
-        c_val=c_val,
-        W=W,
-        compute_covariance=True,
-    )
-
-    return {
-        **assembled,
-        "n_zero_eigenvalues": k,
-    }
+    # stacklevel 3: user -> pcglasso()/fit() -> solve_precision
+    if c_too_large:
+        warnings.warn(_C_TOO_LARGE, stacklevel=3)
+    if not res.converged_:
+        warnings.warn(
+            f"PCGLASSO did not converge within max_iter={max_iter} iterations "
+            f"(tol={tol}); increase max_iter or tol.",
+            ConvergenceWarning,
+            stacklevel=3,
+        )
+    return res
