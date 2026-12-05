@@ -2,20 +2,22 @@ name: Builds
 
 # Build the extension on every platform and run the test suite, so compile
 # breakage (notably the pyo3/rust-numpy binding surface) and behavioural
-# regressions are caught before a release is ever tagged. Tags do not match
-# the branch filter, so this does not double-run alongside the release
-# workflow.
+# regressions are caught before a release is ever tagged. The release workflow
+# calls this same workflow (workflow_call) as its test gate, so the steps live
+# in one place. Tags do not match the branch filter, so a tag push runs it only
+# once, through the release workflow.
 on:
   push:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: builds-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
