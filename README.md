@@ -1,6 +1,6 @@
 # pcglasso
 
-[![CI](https://github.com/shahrozeabbas/pcglasso/actions/workflows/ci.yml/badge.svg)](https://github.com/shahrozeabbas/pcglasso/actions/workflows/ci.yml)
+[![Builds](https://github.com/shahrozeabbas/pcglasso/actions/workflows/builds.yaml/badge.svg)](https://github.com/shahrozeabbas/pcglasso/actions/workflows/builds.yaml)
 [![PyPI](https://img.shields.io/pypi/v/pcglasso.svg)](https://pypi.org/project/pcglasso/)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 

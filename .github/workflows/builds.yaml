@@ -1,4 +1,4 @@
-name: CI
+name: Builds
 
 # Build the extension on every platform and run the test suite, so compile
 # breakage (notably the pyo3/rust-numpy binding surface) and behavioural
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: builds-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
