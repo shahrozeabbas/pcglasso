@@ -69,13 +69,30 @@ def test_high_alpha_is_diagonal():
     assert int(np.sum(res.adjacency_)) == 0
 
 
-def test_state_r_symmetric(spd_cov, method):
+def _r(model):
+    """The solver's R (-partial correlations, unit diagonal)."""
+    R = -model.partial_correlation_
+    np.fill_diagonal(R, 1.0)
+    return R
+
+
+def test_partial_correlation_exactly_symmetric(spd_cov, method):
     """The solver returns an exactly symmetric R for both methods."""
-    R, _, _ = fit_cov(spd_cov, alpha=0.1, method=method)._state
-    assert np.array_equal(R, R.T)
+    pc = fit_cov(spd_cov, alpha=0.1, method=method).partial_correlation_
+    assert np.array_equal(pc, pc.T)
 
 
 def test_state_w_is_inverse_of_r(spd_cov, method):
-    """The returned W is refreshed to the exact inverse of R."""
-    R, W, _ = fit_cov(spd_cov, alpha=0.1, method=method)._state
-    assert np.allclose(R @ W, np.eye(R.shape[0]), atol=1e-8)
+    """The warm-start W is refreshed to the exact inverse of R."""
+    model = fit_cov(spd_cov, alpha=0.1, method=method, warm_start=True)
+    W, _ = model._state
+    assert np.allclose(_r(model) @ W, np.eye(W.shape[0]), atol=1e-8)
+
+
+def test_no_state_kept_without_warm_start(spd_cov):
+    """Without warm_start no warm-start state is held (saves p x p memory)."""
+    assert fit_cov(spd_cov, alpha=0.1)._state is None
+    model = fit_cov(spd_cov, alpha=0.1, warm_start=True)
+    assert model._state is not None
+    model.set_params(warm_start=False).fit(spd_cov)
+    assert model._state is None

@@ -5,7 +5,7 @@
 //! ``pcglasso_fit`` for one covariance matrix and ``pcglasso_fit_map`` for
 //! parallel fits on column groups of a data matrix or covariance. Each fit is
 //! returned as a dict keyed by the fitted ``PCGLasso`` attribute names, plus
-//! ``state_`` (warm-start triple) and ``c_too_large``. Targets pyo3 / rust-numpy 0.22.
+//! optionally ``state_`` (the warm-start ``(W, d)``) and ``c_too_large``. Targets pyo3 / rust-numpy 0.22.
 
 use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -36,7 +36,7 @@ fn parse_method(method: &str) -> PyResult<Method> {
     }
 }
 
-fn fit_to_dict(py: Python<'_>, f: Fit) -> PyResult<Bound<'_, PyDict>> {
+fn fit_to_dict(py: Python<'_>, f: Fit, keep_state: bool) -> PyResult<Bound<'_, PyDict>> {
     let out = PyDict::new_bound(py);
     out.set_item("precision_", f.precision.into_pyarray_bound(py))?;
     out.set_item("partial_correlation_", f.partial_correlation.into_pyarray_bound(py))?;
@@ -46,14 +46,14 @@ fn fit_to_dict(py: Python<'_>, f: Fit) -> PyResult<Bound<'_, PyDict>> {
     out.set_item("n_iter_", f.n_iter)?;
     out.set_item("converged_", f.converged)?;
     out.set_item("c_", f.c)?;
-    out.set_item(
-        "state_",
-        (
-            f.r.into_pyarray_bound(py),
-            f.w.into_pyarray_bound(py),
-            f.d.into_pyarray_bound(py),
-        ),
-    )?;
+    // Warm-start state (W, d), only when asked for: R is recoverable from
+    // partial_correlation_, so it is never returned twice.
+    if keep_state {
+        out.set_item(
+            "state_",
+            (f.w.into_pyarray_bound(py), f.d.into_pyarray_bound(py)),
+        )?;
+    }
     out.set_item("c_too_large", f.c_too_large)?;
     if let Some(location) = f.location {
         out.set_item("location_", location.into_pyarray_bound(py))?;
@@ -70,7 +70,7 @@ fn fit_to_dict(py: Python<'_>, f: Fit) -> PyResult<Bound<'_, PyDict>> {
 /// otherwise the fit starts from the empty graph. Raises ``ValueError`` for
 /// invalid input.
 #[pyfunction]
-#[pyo3(signature = (x, alpha, c_opt, method, max_iter, tol, precomputed, assume_centered, warm_r=None, warm_w=None, warm_d=None))]
+#[pyo3(signature = (x, alpha, c_opt, method, max_iter, tol, precomputed, assume_centered, keep_state, warm_r=None, warm_w=None, warm_d=None))]
 #[allow(clippy::too_many_arguments)]
 fn pcglasso_fit<'py>(
     py: Python<'py>,
@@ -82,6 +82,7 @@ fn pcglasso_fit<'py>(
     tol: f64,
     precomputed: bool,
     assume_centered: bool,
+    keep_state: bool,
     warm_r: Option<PyReadonlyArray2<'py, f64>>,
     warm_w: Option<PyReadonlyArray2<'py, f64>>,
     warm_d: Option<PyReadonlyArray1<'py, f64>>,
@@ -112,7 +113,7 @@ fn pcglasso_fit<'py>(
             fit_group(&source, &all, alpha, c_opt, m, max_iter, tol, warm)
         })
         .map_err(PyValueError::new_err)?;
-    fit_to_dict(py, fit)
+    fit_to_dict(py, fit, keep_state)
 }
 
 /// Parallel PCGLASSO over column groups of ``x``: a data matrix
@@ -178,7 +179,7 @@ fn pcglasso_fit_map<'py>(
 
     let out = PyList::empty_bound(py);
     for f in fits {
-        out.append(fit_to_dict(py, f)?)?;
+        out.append(fit_to_dict(py, f, false)?)?;
     }
     Ok(out)
 }

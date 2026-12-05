@@ -61,4 +61,6 @@ def test_dual_survives_collinear_data():
     assert primal.converged_ and dual.converged_
     assert np.array_equal(dual.adjacency_, primal.adjacency_)
     assert abs(dual.objective_ - primal.objective_) < 0.05
-    assert np.linalg.eigvalsh(dual._state[0]).min() > 0.0
+    R = -dual.partial_correlation_
+    np.fill_diagonal(R, 1.0)
+    assert np.linalg.eigvalsh(R).min() > 0.0

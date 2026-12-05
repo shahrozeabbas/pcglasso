@@ -202,7 +202,8 @@ class PCGLasso:
         """Set the fitted attributes from a Rust fit dict (which has
         ``location_`` only for data input); return its ``c_too_large`` flag."""
         c_too_large = raw.pop("c_too_large")
-        self._state = raw.pop("state_")
+        # (W, d) warm-start state, present only when warm_start asked for it.
+        self._state = raw.pop("state_", None)
         if "location_" not in raw and hasattr(self, "location_"):
             del self.location_  # stale from an earlier data fit
         for name, value in raw.items():
@@ -240,12 +241,15 @@ class PCGLasso:
         warm = (None, None, None)
         state = getattr(self, "_state", None)
         if self.warm_start and state is not None and state[0].shape[0] == arr.shape[1]:
-            warm = state
+            # R is not stored: it is -partial_correlation_ with a unit diagonal.
+            R = -self.partial_correlation_
+            np.fill_diagonal(R, 1.0)
+            warm = (R, *state)
 
         # The covariance of data is formed in Rust, not with NumPy's BLAS: the
         # whole fit then runs without the GIL or any BLAS thread pool, so fits
         # in a user's thread pool scale (an OpenMP BLAS oversubscribes badly).
-        raw = _core.pcglasso_fit(arr, *args, *warm)
+        raw = _core.pcglasso_fit(arr, *args, bool(self.warm_start), *warm)
         c_too_large = self._store(raw, names)
         self._warn(c_too_large, not self.converged_)
         return self
