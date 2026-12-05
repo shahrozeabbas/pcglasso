@@ -33,6 +33,16 @@ jobs:
         with:
           python-version: "3.10"
 
+      - name: Rust unit tests
+        shell: bash
+        run: |
+          # The test executable links libpython (pyo3 without extension-module);
+          # point it at the interpreter that setup-python installed.
+          if [ "$RUNNER_OS" != "Windows" ]; then
+            export RUSTFLAGS="-C link-arg=-Wl,-rpath,${pythonLocation}/lib"
+          fi
+          cargo test --release
+
       - name: Build wheel
         uses: PyO3/maturin-action@v1
         with:

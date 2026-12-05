@@ -16,7 +16,7 @@ crate-type = ["cdylib"]
 # `abi3-py310` builds against CPython's stable ABI: one forward-compatible
 # wheel per platform that works on Python >= 3.10 (no per-version matrix).
 [dependencies]
-pyo3 = { version = "0.22", features = ["extension-module", "abi3-py310"] }
+pyo3 = { version = "0.22", features = ["abi3-py310"] }
 numpy = "0.22"
 rayon = "1"
 

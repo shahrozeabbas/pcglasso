@@ -321,3 +321,32 @@ fn exact_inverse(r_mat: &Array2<f64>) -> Option<(Array2<f64>, f64)> {
     }
     Some((w, logdet))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::array;
+
+    #[test]
+    fn blockwise_inverse_matches_full_inverse() {
+        // Block diagonal over {0, 2} and {1, 3}, plus an isolated variable 4.
+        let r = array![
+            [1.0, 0.0, 0.4, 0.0, 0.0],
+            [0.0, 1.0, 0.0, -0.3, 0.0],
+            [0.4, 0.0, 1.0, 0.0, 0.0],
+            [0.0, -0.3, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0, 1.0],
+        ];
+        let (w, logdet) = exact_inverse(&r).expect("PD");
+        let l = cholesky(&r).unwrap();
+        let full = inverse_from_chol(&l, 5);
+        assert!(w.iter().zip(full.iter()).all(|(a, b)| (a - b).abs() < 1e-12));
+        assert!((logdet - logdet_from_chol(&l, 5)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn components_follow_the_edge_rule() {
+        let comps = components(5, |i, j| (i == 0 && j == 3) || (i == 3 && j == 0) || i + j == 3 && i != j);
+        assert_eq!(comps, vec![vec![0, 3], vec![1, 2], vec![4]]);
+    }
+}

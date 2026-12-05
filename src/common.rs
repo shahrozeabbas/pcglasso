@@ -185,3 +185,77 @@ pub fn offdiag_l1_change(a: &Array2<f64>, b: &Array2<f64>) -> f64 {
 pub fn gather(m: &ArrayView2<f64>, idx: &[usize]) -> Array2<f64> {
     Array2::from_shape_fn((idx.len(), idx.len()), |(a, b)| m[[idx[a], idx[b]]])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::array;
+
+    fn spd3() -> Array2<f64> {
+        array![[4.0, 1.0, 0.5], [1.0, 3.0, 0.2], [0.5, 0.2, 2.0]]
+    }
+
+    fn close(a: &Array2<f64>, b: &Array2<f64>, tol: f64) -> bool {
+        a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= tol)
+    }
+
+    #[test]
+    fn soft_threshold_cases() {
+        assert_eq!(soft_threshold(3.0, 1.0), 2.0);
+        assert_eq!(soft_threshold(-3.0, 1.0), -2.0);
+        assert_eq!(soft_threshold(0.5, 1.0), 0.0);
+        assert_eq!(soft_threshold(-1.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn dot_matches_naive_for_all_lengths() {
+        for n in 0..40 {
+            let a: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin()).collect();
+            let b: Vec<f64> = (0..n).map(|i| (i as f64 * 0.11).cos()).collect();
+            let naive: f64 = a.iter().zip(&b).map(|(x, y)| x * y).sum();
+            assert!((dot(&a, &b) - naive).abs() < 1e-12, "n={n}");
+        }
+    }
+
+    #[test]
+    fn cholesky_reconstructs_and_rejects_indefinite() {
+        let m = spd3();
+        let l = cholesky(&m).expect("SPD");
+        let p = 3;
+        let lm = Array2::from_shape_fn((p, p), |(i, j)| if j <= i { l[i * p + j] } else { 0.0 });
+        assert!(close(&lm.dot(&lm.t()), &m, 1e-12));
+        assert!(cholesky(&array![[1.0, 2.0], [2.0, 1.0]]).is_none());
+    }
+
+    #[test]
+    fn inverse_and_logdet_from_cholesky() {
+        let m = spd3();
+        let l = cholesky(&m).unwrap();
+        let inv = inverse_from_chol(&l, 3);
+        assert!(close(&m.dot(&inv), &Array2::eye(3), 1e-12));
+        assert_eq!(inv, inv.t());
+        // det = 4*(6 - 0.04) - 1*(2 - 0.1) + 0.5*(0.2 - 1.5) = 21.29
+        assert!((logdet_from_chol(&l, 3) - 21.29_f64.ln()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn psd_rank_counts_and_detects_indefinite() {
+        assert_eq!(psd_rank(&spd3(), 1e-8), Some(3));
+        // rank 2: sum of two outer products in 4 dimensions
+        let u = array![1.0, 2.0, 0.0, 1.0];
+        let v = array![0.0, 1.0, 1.0, -1.0];
+        let low = Array2::from_shape_fn((4, 4), |(i, j)| u[i] * u[j] + v[i] * v[j]);
+        assert_eq!(psd_rank(&low, 1e-8), Some(2));
+        // indefinite with small diagonal: caught by the Schur-complement check
+        let bad = array![[1.0, 0.0, 0.0], [0.0, 1e-12, 1.0], [0.0, 1.0, 1e-12]];
+        assert_eq!(psd_rank(&bad, 1e-8), None);
+    }
+
+    #[test]
+    fn offdiag_norms_and_gather() {
+        let m = array![[1.0, -2.0, 3.0], [-2.0, 5.0, 0.5], [3.0, 0.5, 9.0]];
+        assert_eq!(offdiag_l1(&m), 11.0);
+        assert_eq!(offdiag_l1_change(&m, &Array2::eye(3)), 11.0);
+        assert_eq!(gather(&m.view(), &[0, 2]), array![[1.0, 3.0], [3.0, 9.0]]);
+    }
+}

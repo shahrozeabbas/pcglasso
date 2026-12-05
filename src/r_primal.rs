@@ -215,3 +215,54 @@ pub fn r_update_primal(
     }
     true
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use numpy::ndarray::array;
+
+    /// Derivative of l(r) = 0.5 ln(1 - a r^2 - 2 b r - cc) - s r - lam |r|.
+    fn dl(a: f64, b: f64, cc: f64, s: f64, lam: f64, r: f64) -> f64 {
+        (-a * r - b) / (1.0 - a * r * r - 2.0 * b * r - cc) - s - lam * r.signum()
+    }
+
+    #[test]
+    fn elem_update_is_stationary_or_soft_thresholded() {
+        // A nonzero optimum satisfies l'(r) = 0 and stays feasible.
+        for &(a, b, cc, s, lam) in &[
+            (1.5, 0.2, 0.1, -0.6, 0.1),
+            (0.8, -0.3, 0.3, 0.9, 0.05),
+            (2.0, 0.0, 0.0, -1.2, 0.2),
+        ] {
+            let r = elem_update(a, b, cc, s, lam);
+            assert!(r != 0.0);
+            assert!(1.0 - a * r * r - 2.0 * b * r - cc > 0.0);
+            assert!(dl(a, b, cc, s, lam, r).abs() < 1e-10);
+        }
+        // Inside the penalty band the optimum is exactly zero.
+        assert_eq!(elem_update(1.0, 0.0, 0.0, 0.05, 0.1), 0.0);
+    }
+
+    #[test]
+    fn primal_keeps_w_the_inverse_of_r() {
+        let c = array![[1.0, 0.6, 0.3], [0.6, 1.0, 0.5], [0.3, 0.5, 1.0]];
+        let d = array![1.0, 1.0, 1.0];
+        let mut r = Array2::<f64>::eye(3);
+        let mut w = Array2::<f64>::eye(3);
+        assert!(r_update_primal(&mut r, &mut w, &c, &d, 0.1, 1e-10, 100));
+        let rw = r.dot(&w);
+        assert!(rw.iter().zip(Array2::<f64>::eye(3).iter()).all(|(x, y)| (x - y).abs() < 1e-8));
+    }
+
+    #[test]
+    fn primal_flags_a_non_pd_column_update() {
+        // A W that is not R^{-1} (here NaN) makes the Schur complement
+        // 1 - r^T Q r meaningless: the update must report failure instead of
+        // continuing with a clamped W.
+        let c = array![[1.0, 0.6, 0.3], [0.6, 1.0, 0.5], [0.3, 0.5, 1.0]];
+        let d = array![1.0, 1.0, 1.0];
+        let mut r = Array2::<f64>::eye(3);
+        let mut w = Array2::<f64>::from_elem((3, 3), f64::NAN);
+        assert!(!r_update_primal(&mut r, &mut w, &c, &d, 0.1, 1e-10, 100));
+    }
+}
