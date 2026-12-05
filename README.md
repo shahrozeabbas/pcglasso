@@ -21,7 +21,7 @@ core and a scikit-learn-style interface.
 pip install pcglasso
 ```
 
-Python 3.10+; wheels for Linux, macOS and Windows.
+Python 3.11+; wheels for Linux, macOS and Windows.
 
 ## Quick example
 

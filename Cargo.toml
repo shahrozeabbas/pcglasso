@@ -13,10 +13,10 @@ crate-type = ["cdylib"]
 # `numpy::ndarray` re-export so its version always matches rust-numpy's,
 # and the solver core needs no BLAS/LAPACK backend (pure-Rust wheels).
 #
-# `abi3-py310` builds against CPython's stable ABI: one forward-compatible
-# wheel per platform that works on Python >= 3.10 (no per-version matrix).
+# `abi3-py311` builds against CPython's stable ABI: one forward-compatible
+# wheel per platform that works on Python >= 3.11 (no per-version matrix).
 [dependencies]
-pyo3 = { version = "0.22", features = ["abi3-py310"] }
+pyo3 = { version = "0.22", features = ["abi3-py311"] }
 numpy = "0.22"
 rayon = "1"
 
