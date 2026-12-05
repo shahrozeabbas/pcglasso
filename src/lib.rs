@@ -23,7 +23,7 @@ mod r_primal;
 mod solver;
 
 use fit::{fit_covariance, validate_covariance, Fit};
-use map::{fit_group, Source};
+use map::{fit_group, group_covariance, Source};
 use solver::Method;
 
 fn parse_method(method: &str) -> PyResult<Method> {
@@ -58,22 +58,27 @@ fn fit_to_dict(py: Python<'_>, f: Fit) -> PyResult<Bound<'_, PyDict>> {
     Ok(out)
 }
 
-/// Fit PCGLASSO to a square covariance matrix ``s``.
+/// Fit PCGLASSO to ``x``: a data matrix (n_samples x n_features), whose MLE
+/// covariance is formed here in Rust (no BLAS, GIL released), or a covariance
+/// matrix when ``precomputed`` (validated here).
 ///
 /// ``c_opt=None`` selects the default diagonal parameter; ``warm_*`` is an
 /// optional correlation-scale ``(R, W, d)`` warm start (all-or-nothing);
-/// otherwise the fit starts from the empty graph. Raises ``ValueError`` for an invalid ``s``.
+/// otherwise the fit starts from the empty graph. Raises ``ValueError`` for
+/// invalid input.
 #[pyfunction]
-#[pyo3(signature = (s, alpha, c_opt, method, max_iter, tol, warm_r=None, warm_w=None, warm_d=None))]
+#[pyo3(signature = (x, alpha, c_opt, method, max_iter, tol, precomputed, assume_centered, warm_r=None, warm_w=None, warm_d=None))]
 #[allow(clippy::too_many_arguments)]
 fn pcglasso_fit<'py>(
     py: Python<'py>,
-    s: PyReadonlyArray2<'py, f64>,
+    x: PyReadonlyArray2<'py, f64>,
     alpha: f64,
     c_opt: Option<f64>,
     method: &str,
     max_iter: usize,
     tol: f64,
+    precomputed: bool,
+    assume_centered: bool,
     warm_r: Option<PyReadonlyArray2<'py, f64>>,
     warm_w: Option<PyReadonlyArray2<'py, f64>>,
     warm_d: Option<PyReadonlyArray1<'py, f64>>,
@@ -87,12 +92,21 @@ fn pcglasso_fit<'py>(
         )),
         _ => None,
     };
-    let s_view = s.as_array();
+    let x_view = x.as_array();
 
     let fit = py
         .allow_threads(|| {
-            validate_covariance(&s_view)?;
-            fit_covariance(&s_view, alpha, c_opt, m, max_iter, tol, warm)
+            if precomputed {
+                validate_covariance(&x_view)?;
+                return fit_covariance(&x_view, alpha, c_opt, m, max_iter, tol, warm);
+            }
+            let all: Vec<i64> = (0..x_view.ncols() as i64).collect();
+            let source = Source::Data {
+                x: x_view,
+                assume_centered,
+            };
+            let s = group_covariance(&source, &all)?;
+            fit_covariance(&s.view(), alpha, c_opt, m, max_iter, tol, warm)
         })
         .map_err(PyValueError::new_err)?;
     fit_to_dict(py, fit)

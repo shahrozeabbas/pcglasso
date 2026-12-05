@@ -215,21 +215,26 @@ class PCGLasso:
         covariance matrix if ``covariance="precomputed"``."""
         alpha, c_opt, precomputed = self._checked()
         arr, names = self._as_input(X, precomputed)
-
-        if precomputed:
-            S, location = arr, None
-        else:
-            location = self._location(arr)
-            centred = arr - location
-            S = (centred.T @ centred) / arr.shape[0]
+        location = None if precomputed else self._location(arr)
 
         warm = (None, None, None)
         state = getattr(self, "_state", None)
-        if self.warm_start and state is not None and state[0].shape[0] == S.shape[0]:
+        if self.warm_start and state is not None and state[0].shape[0] == arr.shape[1]:
             warm = state
 
+        # The covariance of data is formed in Rust, not with NumPy's BLAS: the
+        # whole fit then runs without the GIL or any BLAS thread pool, so fits
+        # in a user's thread pool scale (an OpenMP BLAS oversubscribes badly).
         raw = _core.pcglasso_fit(
-            S, alpha, c_opt, self.method, int(self.max_iter), float(self.tol), *warm
+            arr,
+            alpha,
+            c_opt,
+            self.method,
+            int(self.max_iter),
+            float(self.tol),
+            precomputed,
+            bool(self.assume_centered),
+            *warm,
         )
         if self._store(raw, names, location):
             warnings.warn(C_TOO_LARGE, stacklevel=2)

@@ -166,3 +166,27 @@ def test_map_invalid_groups_raise(groups, message):
     X = _make_data(20, 5, seed=9)
     with pytest.raises(ValueError, match=message):
         PCGLasso(alpha=0.1).map(X, groups)
+
+
+def test_map_is_bit_identical_to_fit(method):
+    """fit and map share the Rust covariance path, so results match exactly."""
+    X = _make_data(70, 12, seed=13)
+    cols = [1, 4, 5, 8, 11]
+    fitted = PCGLasso(alpha=0.1, method=method).map(X, [cols], n_jobs=1)[0]
+    ref = PCGLasso(alpha=0.1, method=method).fit(X[:, cols])
+    assert np.array_equal(fitted.precision_, ref.precision_)
+    assert fitted.objective_ == ref.objective_
+
+
+def test_parallel_covariance_path_is_exact_and_thread_invariant():
+    """n * p * p above the parallel threshold: the blocked Rust Gram product
+    matches NumPy's covariance and gives identical fits for any thread count."""
+    X = _make_data(1200, 70, seed=14)
+    cols = list(range(70))
+    one = PCGLasso(alpha=0.3).map(X, [cols], n_jobs=1)[0]
+    four = PCGLasso(alpha=0.3).map(X, [cols], n_jobs=4)[0]
+    assert np.array_equal(one.precision_, four.precision_)
+    centred = X - X.mean(axis=0)
+    ref = fit_cov(centred.T @ centred / X.shape[0], alpha=0.3)
+    assert np.allclose(one.precision_, ref.precision_, atol=1e-8)
+    assert np.array_equal(one.adjacency_, ref.adjacency_)

@@ -105,8 +105,9 @@ Each group is fitted exactly as `fit` would fit those columns (with
 cores, `n_jobs=1` runs serially. The model you call `map` on is left unchanged.
 
 For other kinds of repeated fits (bootstrap resamples, separate datasets, a grid
-of `alpha` values), run `fit` in a thread pool: the solver releases the GIL, so
-threads run in parallel. Use a fresh estimator per task:
+of `alpha` values), run `fit` in a thread pool. The whole fit, including the
+covariance of the data, runs in Rust without the GIL and without NumPy's BLAS,
+so threads run in parallel. Use a fresh estimator per task:
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
@@ -115,6 +116,12 @@ params = PCGLasso(alpha=0.1).get_params()
 with ThreadPoolExecutor() as pool:
     fits = list(pool.map(lambda X_b: PCGLasso(**params).fit(X_b), resamples))
 ```
+
+If your task function also does heavy NumPy linear algebra of its own (matrix
+products, decompositions), limit NumPy's BLAS to one thread inside the pool,
+e.g. with `threadpoolctl` or `OMP_NUM_THREADS=1`: some BLAS builds start their
+own thread pool on every call, which badly oversubscribes the CPU when many
+threads call it at once.
 
 ## Choosing `alpha`
 

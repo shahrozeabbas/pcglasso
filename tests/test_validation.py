@@ -89,3 +89,10 @@ def test_invalid_covariance_param_raises(spd_cov):
 def test_precomputed_requires_square(data_X):
     with pytest.raises(ValueError, match="square"):
         PCGLasso(alpha=0.1, covariance="precomputed").fit(data_X)
+
+
+def test_zero_variance_column_raises(data_X):
+    X = data_X.copy()
+    X[:, 3] = 7.0
+    with pytest.raises(ValueError, match="column 3 has zero variance"):
+        PCGLasso(alpha=0.1).fit(X)
