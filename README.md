@@ -190,6 +190,7 @@ on Linux, macOS, and Windows.
 
 - Carter, J. S., Rossell, D. & Smith, J. Q. (2024). Partial correlation graphical
   LASSO. *Scandinavian Journal of Statistics*, 51(1), 32–63.
+  https://doi.org/10.1111/sjos.12675
 - Carter, J. S. & Molinari, C. (2025). Existence and optimisation of the partial
   correlation graphical lasso. arXiv:2510.25712.
 - Bogdan, M., Chojecki, A., Hejný, I., Kołodziejek, B. & Wallin, J. (2026).

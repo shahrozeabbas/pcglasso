@@ -35,6 +35,7 @@ references:
     start: 32
     end: 63
     year: 2024
+    doi: 10.1111/sjos.12675
   - type: article
     title: >-
       Existence and optimisation of the partial correlation graphical lasso
